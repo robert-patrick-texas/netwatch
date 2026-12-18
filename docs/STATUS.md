@@ -6,7 +6,7 @@
 | Current milestone | **M3 — Operations** |
 | Implementation | M2 + auth/roles/tokens, Unix socket peer-cred admin, TLS/DNS/SSH probes, HTTP keyword/JSON-path, notify matrix + outbox, incidents, status pages (public isolation + HTML escape), SSE streams, config import, maintenance expiry + alert suppression, compact grace, spool retry |
 | Tests | `go test ./...` incl. api gate tests (XSS, redaction, maint suppress, SSE snapshot, health public); smoke |
-| Independent review | `14690e7`: **FAIL** (4 must-fixes). Fixes applied; re-review pending. |
+| Independent review | `14690e7`: **FAIL** (4 must-fixes). Fixes in `7afd2cd`; re-review pending. |
 | Deferred | Full SNMP/DoH/DoT/authenticated SSH, packaging/TLS modes/backup (M4), rich dashboard themes |
 
 ## M3 acceptance checklist
