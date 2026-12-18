@@ -36,6 +36,7 @@
 - Coarse log2 midpoint percentiles; tiny tier float epsilon edge cases
 - `Reclaim` does not fsync before rename
 - Compact15m only runs for completed windows missing a 15m bucket (skips already compacted)
+- Rare race: observation finishing at a 15m boundary may land in 1m after that 15m bucket was built (grace period → M3)
 
 ## Unproven durability (do not claim)
 
