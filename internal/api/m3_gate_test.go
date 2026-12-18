@@ -1,8 +1,10 @@
 package api_test
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -115,43 +117,193 @@ func TestMaintenanceSuppressesIncidents(t *testing.T) {
 	}
 }
 
+func TestMaintenanceAllowsResolve(t *testing.T) {
+	_, svc, st := setupAPI(t)
+	ctx := context.Background()
+	m, err := svc.AddMonitor(ctx, app.AddMonitorRequest{Name: "m", Type: domain.CheckHTTP, Target: "http://127.0.0.1:9/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.HandleStateChange(ctx, m, domain.StateHealthy, domain.StateDown, "fail"); err != nil {
+		t.Fatal(err)
+	}
+	open, err := st.ListOpenIncidents(ctx)
+	if err != nil || len(open) != 1 {
+		t.Fatalf("expected 1 open incident: %v %+v", err, open)
+	}
+	until := time.Now().UTC().Add(time.Hour)
+	if err := st.SetMaintenance(ctx, m.ID, &until); err != nil {
+		t.Fatal(err)
+	}
+	m2, _ := st.GetMonitor(ctx, m.ID)
+	if err := svc.HandleStateChange(ctx, m2, domain.StateDown, domain.StateHealthy, "ok"); err != nil {
+		t.Fatal(err)
+	}
+	open, err = st.ListOpenIncidents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(open) != 0 {
+		t.Fatalf("recovery under maintenance must resolve incidents, got %+v", open)
+	}
+}
+
+func readSSEEvents(t *testing.T, r io.Reader, want int, timeout time.Duration) []string {
+	t.Helper()
+	ch := make(chan string, 32)
+	go func() {
+		defer close(ch)
+		sc := bufio.NewScanner(r)
+		var cur string
+		for sc.Scan() {
+			line := sc.Text()
+			if strings.HasPrefix(line, "event: ") {
+				cur = strings.TrimPrefix(line, "event: ")
+			}
+			if line == "" && cur != "" {
+				ch <- cur
+				cur = ""
+			}
+		}
+	}()
+	var events []string
+	deadline := time.After(timeout)
+	for len(events) < want {
+		select {
+		case e, ok := <-ch:
+			if !ok {
+				return events
+			}
+			events = append(events, e)
+		case <-deadline:
+			return events
+		}
+	}
+	return events
+}
+
 func TestSSEEmitsSnapshotAndStale(t *testing.T) {
 	srv, svc, st := setupAPI(t)
-	// Bootstrap token so Auther exists; health/events need role from loopback bootstrap —
-	// RequireAuth true means no loopback trust once tokens exist. Create token then use it.
 	a := &auth.Auther{Store: st, RequireAuth: true}
 	_, secret, err := a.CreateToken(context.Background(), "admin", domain.RoleAdmin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = svc
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx := context.Background()
+	m, err := svc.AddMonitor(ctx, app.AddMonitorRequest{
+		Name: "stall", Type: domain.CheckHTTP, Target: "http://127.0.0.1:9/",
+		Interval: 10 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Observation older than 2× interval → collector stall once SSE ticks.
+	old := time.Now().UTC().Add(-45 * time.Second)
+	if err := st.ApplyObservation(ctx, domain.Observation{
+		ID: domain.ObservationID(domain.NewID()), MonitorID: m.ID,
+		StartedAt: old.Add(-time.Millisecond), FinishedAt: old,
+		Outcome: domain.OutcomeOK, Sent: 1, OK: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	hs := httptest.NewServer(srv.Handler())
+	t.Cleanup(hs.Close)
+
+	reqCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/events", nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, hs.URL+"/api/v1/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	req.Header.Set("Authorization", "Bearer "+secret)
-	rec := httptest.NewRecorder()
-	done := make(chan struct{})
-	go func() {
-		srv.Handler().ServeHTTP(rec, req)
-		close(done)
-	}()
-	// Wait for snapshot
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if strings.Contains(rec.Body.String(), "event: snapshot") {
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("status %d: %s", resp.StatusCode, b)
+	}
+
+	events := readSSEEvents(t, resp.Body, 3, 8*time.Second)
+	cancel()
+	if len(events) == 0 || events[0] != "snapshot" {
+		t.Fatalf("expected snapshot first, got %v", events)
+	}
+	sawStale := false
+	for _, e := range events {
+		if e == "stale" {
+			sawStale = true
 			break
 		}
-		time.Sleep(50 * time.Millisecond)
 	}
-	body := rec.Body.String()
-	if !strings.Contains(body, "event: snapshot") {
-		cancel()
-		<-done
-		t.Fatalf("no snapshot: %s", body)
+	if !sawStale {
+		t.Fatalf("expected stale event for stalled collector, got %v", events)
 	}
+}
+
+func TestSSEHealthyNotStale(t *testing.T) {
+	srv, svc, st := setupAPI(t)
+	a := &auth.Auther{Store: st, RequireAuth: true}
+	_, secret, err := a.CreateToken(context.Background(), "admin", domain.RoleAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	m, err := svc.AddMonitor(ctx, app.AddMonitorRequest{
+		Name: "ok", Type: domain.CheckHTTP, Target: "http://127.0.0.1:9/",
+		Interval: time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := st.ApplyObservation(ctx, domain.Observation{
+		ID: domain.ObservationID(domain.NewID()), MonitorID: m.ID,
+		StartedAt: now.Add(-time.Millisecond), FinishedAt: now,
+		Outcome: domain.OutcomeOK, Sent: 1, OK: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	hs := httptest.NewServer(srv.Handler())
+	t.Cleanup(hs.Close)
+	reqCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, hs.URL+"/api/v1/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+secret)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	// Wait past one SSE tick (~2s) without seeing stale.
+	events := readSSEEvents(t, resp.Body, 2, 5*time.Second)
 	cancel()
-	<-done
+	for _, e := range events {
+		if e == "stale" {
+			t.Fatalf("healthy 1m monitor must not emit stale within 5s: %v", events)
+		}
+	}
+	if len(events) == 0 || events[0] != "snapshot" {
+		t.Fatalf("expected snapshot, got %v", events)
+	}
+	sawUpdate := false
+	for _, e := range events {
+		if e == "update" {
+			sawUpdate = true
+		}
+	}
+	if !sawUpdate {
+		t.Fatalf("expected update tick proving stream advanced without stale: %v", events)
+	}
 }
 
 func TestHealthNoAuth(t *testing.T) {

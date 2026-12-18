@@ -97,13 +97,14 @@ func (s *Service) HandleStateChange(ctx context.Context, m domain.Monitor, prev,
 		return nil
 	}
 	now := time.Now().UTC()
-	if m.Paused {
-		return nil
-	}
-	if m.MaintenanceUntil != nil && m.MaintenanceUntil.After(now) {
-		return nil
-	}
 	if next == domain.StateDown || next == domain.StateDegraded {
+		// Pause/maintenance suppress new opens only; recoveries still resolve.
+		if m.Paused {
+			return nil
+		}
+		if m.MaintenanceUntil != nil && m.MaintenanceUntil.After(now) {
+			return nil
+		}
 		if prev == next {
 			return nil
 		}

@@ -130,7 +130,7 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	send("snapshot", map[string]any{"at": time.Now().UTC(), "rows": rows})
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
-	staleAfter := 10 * time.Second
+	listErrStaleAfter := 10 * time.Second
 	lastGood := time.Now()
 	staleSent := false
 	for {
@@ -140,16 +140,16 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		case <-ticker.C:
 			rows, err := s.Svc.ListStatus(r.Context())
 			if err != nil {
-				if !staleSent && time.Since(lastGood) > staleAfter {
+				if !staleSent && time.Since(lastGood) > listErrStaleAfter {
 					send("stale", map[string]any{"since": lastGood.UTC(), "reason": "status_error"})
 					staleSent = true
 				}
 				send("error", map[string]string{"error": err.Error()})
 				continue
 			}
-			// Collector stall: no observation newer than staleAfter across monitors
-			// that are not paused (and not brand-new unknown).
-			if collectorStale(rows, staleAfter) {
+			// Collector stall: every active observed monitor is older than
+			// interval*DefaultStaleMult (never-observed monitors do not count).
+			if collectorStale(rows, time.Now().UTC()) {
 				if !staleSent {
 					send("stale", map[string]any{"since": lastGood.UTC(), "reason": "collector_stall"})
 					staleSent = true
@@ -163,25 +163,32 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func collectorStale(rows []app.StatusRow, after time.Duration) bool {
+// collectorStale reports a fleet-wide collector stall: at least one active
+// monitor has been observed, and none of those observations are fresh relative
+// to that monitor's own interval (interval * DefaultStaleMult).
+func collectorStale(rows []app.StatusRow, now time.Time) bool {
 	if len(rows) == 0 {
 		return false
 	}
-	now := time.Now().UTC()
-	active := 0
+	observed := 0
 	for _, r := range rows {
-		if r.Paused {
+		if r.Paused || r.Maintenance {
 			continue
 		}
-		active++
 		if r.LastAt.IsZero() {
-			continue // never observed — not a stall yet
+			continue
 		}
+		observed++
+		iv := r.Interval
+		if iv <= 0 {
+			iv = domain.DefaultInterval
+		}
+		after := iv * time.Duration(domain.DefaultStaleMult)
 		if now.Sub(r.LastAt) <= after {
 			return false
 		}
 	}
-	return active > 0
+	return observed > 0
 }
 
 func (s *Server) handleMonitors(w http.ResponseWriter, r *http.Request) {
