@@ -6,7 +6,7 @@
 | Current milestone | **M4 — Release** |
 | Implementation | M3 + packaging (systemd/deb/Docker/Compose), TLS modes (files/self-signed/ACME/trusted-proxies), backup/restore, update --check-only/--apply, ready+Prometheus metrics, SQLite WAL, outbox dead-letter, CLI Unix sock, themes/waffle, bench script, IPv6 host:port + SMTP header sanitize |
 | Tests | `go test ./...`; race on api/app; smoke incl. TLS self-signed, backup/restore, sock CLI, metrics |
-| Independent review | `5410e9c`: **FAIL** (4 must-fixes). Fixes pending re-review. |
+| Independent review | `aff90e6`: **PASS WITH NOTES** (cleared FAIL on `5410e9c`) |
 | Optional / deferred | Full SNMP v1/v2c/v3, DoT/DoH+DNSSEC trust anchors, authenticated SSH+host-key policy, rich heatmaps/SLA tier chrome, signed release publishing CI |
 
 ## M4 acceptance checklist
@@ -30,9 +30,10 @@
 - [x] Ready + metrics public
 - [x] CLI via Unix socket
 
-## Residual notes
+## Residual notes (review, non-blocking)
 
-- ACME needs public :443 and DNS pointed at the host — not exercised in smoke
-- `update --apply` needs published release assets; check-only works against GitHub API when egress allows
-- Fleet-wide SSE stall only; down-through-maintenance-end still has no synthetic edge open
-- Heatmaps / SLA tier badges beyond waffle strip deferred
+- ACME untested (needs public :443)
+- `update --apply` brief no-binary window; download has no size/timeout cap; needs published assets
+- `backup` does not refuse a live daemon (docs say stop first)
+- Docker `/data` ownership verified by Dockerfile review only (no Docker on review host)
+- Heatmaps / SLA tier chrome beyond waffle strip; SNMP / DoT/DoH / auth SSH remain optional
