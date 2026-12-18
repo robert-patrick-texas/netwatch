@@ -1,0 +1,11 @@
+/bin/
+/data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+/tmp/
+.idea/
+.vscode/
+*.test
+coverage.out

@@ -1,0 +1,347 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"netwatch/internal/app"
+	"netwatch/internal/buildinfo"
+	"netwatch/internal/domain"
+)
+
+// Exit codes (stable).
+const (
+	ExitOK          = 0
+	ExitUsage       = 2
+	ExitUnavailable = 3
+	ExitFailed      = 4
+)
+
+// Run is the CLI entry when argv[1] is not "daemon" or "tui".
+func Run(args []string) int {
+	if len(args) == 0 {
+		return help(os.Stderr)
+	}
+	base := envOr("NETWATCH_URL", "http://"+buildinfo.DefaultHTTPAddr)
+	switch args[0] {
+	case "help", "-h", "--help":
+		return help(os.Stdout)
+	case "version":
+		fmt.Printf("%s %s\n", buildinfo.Name, buildinfo.Version)
+		return ExitOK
+	case "status":
+		return cmdStatus(base, args[1:])
+	case "add":
+		return cmdAdd(base, args[1:])
+	case "check":
+		return cmdCheck(base, args[1:])
+	case "history":
+		return cmdHistory(base, args[1:])
+	case "pause":
+		return cmdPost(base, args[1:], "pause")
+	case "resume":
+		return cmdPost(base, args[1:], "resume")
+	case "maint":
+		return cmdMaint(base, args[1:])
+	case "health":
+		return cmdHealth(base)
+	default:
+		fmt.Fprintf(os.Stderr, "unknown command %q\n", args[0])
+		return help(os.Stderr)
+	}
+}
+
+func help(w io.Writer) int {
+	fmt.Fprintf(w, `%s — network availability monitor
+
+Usage:
+  %s daemon [flags]     Run collector daemon
+  %s tui                Full-screen status (SSH-friendly)
+  %s status [--json]    List monitor status
+  %s add --name N --type http|icmp|tcp --target T [--interval 1m]
+  %s check <monitor-id>
+  %s history <monitor-id> [--limit 20] [--json]
+  %s pause|resume <monitor-id>
+  %s maint <monitor-id> --for 1h | --clear
+  %s health
+  %s version
+
+Env: NETWATCH_URL (default http://%s)
+`, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.DefaultHTTPAddr)
+	return ExitUsage
+}
+
+func envOr(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}
+
+func client() *http.Client {
+	return &http.Client{Timeout: 15 * time.Second}
+}
+
+func cmdHealth(base string) int {
+	resp, err := client().Get(strings.TrimRight(base, "/") + "/api/v1/health")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return ExitUnavailable
+	}
+	defer resp.Body.Close()
+	io.Copy(os.Stdout, resp.Body)
+	fmt.Println()
+	if resp.StatusCode >= 400 {
+		return ExitFailed
+	}
+	return ExitOK
+}
+
+func cmdStatus(base string, args []string) int {
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "JSON output")
+	fs.SetOutput(io.Discard)
+	if err := fs.Parse(args); err != nil {
+		return ExitUsage
+	}
+	resp, err := client().Get(strings.TrimRight(base, "/") + "/api/v1/status")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return ExitUnavailable
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		io.Copy(os.Stderr, resp.Body)
+		return ExitFailed
+	}
+	var rows []app.StatusRow
+	if err := json.NewDecoder(resp.Body).Decode(&rows); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return ExitFailed
+	}
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(rows)
+		return ExitOK
+	}
+	if len(rows) == 0 {
+		fmt.Println("no monitors")
+		return ExitOK
+	}
+	for _, r := range rows {
+		col := "collector=ok"
+		if r.CollectorDegraded {
+			col = "collector=DEGRADED"
+		}
+		flags := ""
+		if r.Paused {
+			flags += " paused"
+		}
+		if r.Maintenance {
+			flags += " maint"
+		}
+		rtt := "—"
+		if r.LastRTTNs > 0 {
+			rtt = fmt.Sprintf("%.1fms", float64(r.LastRTTNs)/1e6)
+		}
+		fmt.Printf("%-8s %-20s %-6s %-28s %-8s rtt=%-8s src=%-12s %s%s\n",
+			r.MonitorID, trunc(r.Name, 20), r.Type, trunc(r.Target, 28), r.State, rtt, r.IntervalSource, col, flags)
+	}
+	return ExitOK
+}
+
+func trunc(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n-1] + "…"
+}
+
+func cmdAdd(base string, args []string) int {
+	fs := flag.NewFlagSet("add", flag.ContinueOnError)
+	name := fs.String("name", "", "monitor name")
+	typ := fs.String("type", "http", "http|icmp|tcp")
+	target := fs.String("target", "", "URL, host, or host:port")
+	interval := fs.String("interval", "", "10s|30s|1m|5m|10m|15m")
+	expect := fs.Int("expect-status", 200, "expected HTTP status")
+	fs.SetOutput(os.Stderr)
+	if err := fs.Parse(args); err != nil {
+		return ExitUsage
+	}
+	if *name == "" || *target == "" {
+		fmt.Fprintln(os.Stderr, "--name and --target required")
+		return ExitUsage
+	}
+	req := app.AddMonitorRequest{
+		Name: *name, Type: domain.CheckType(*typ), Target: *target,
+		Params: map[string]string{},
+	}
+	if *typ == "http" {
+		req.Params["expect_status"] = fmt.Sprintf("%d", *expect)
+	}
+	if *interval != "" {
+		d, err := time.ParseDuration(*interval)
+		if err != nil || !domain.ValidInterval(d) {
+			fmt.Fprintln(os.Stderr, "invalid --interval")
+			return ExitUsage
+		}
+		req.Interval = d
+	}
+	body, _ := json.Marshal(req)
+	resp, err := client().Post(strings.TrimRight(base, "/")+"/api/v1/monitors", "application/json", strings.NewReader(string(body)))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return ExitUnavailable
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 400 {
+		fmt.Fprintln(os.Stderr, string(b))
+		return ExitFailed
+	}
+	var m domain.Monitor
+	_ = json.Unmarshal(b, &m)
+	fmt.Printf("created monitor %s\n", m.ID)
+	// Immediate check
+	cr, err := client().Post(strings.TrimRight(base, "/")+"/api/v1/monitors/"+string(m.ID)+"/check", "application/json", nil)
+	if err == nil {
+		defer cr.Body.Close()
+		var obs domain.Observation
+		_ = json.NewDecoder(cr.Body).Decode(&obs)
+		fmt.Printf("observation %s outcome=%s rtt_ns=%v msg=%s\n", obs.ID, obs.Outcome, obs.RTTsNs, obs.Message)
+	}
+	return ExitOK
+}
+
+func cmdCheck(base string, args []string) int {
+	if len(args) < 1 {
+		return ExitUsage
+	}
+	id := args[0]
+	resp, err := client().Post(strings.TrimRight(base, "/")+"/api/v1/monitors/"+id+"/check", "application/json", nil)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return ExitUnavailable
+	}
+	defer resp.Body.Close()
+	io.Copy(os.Stdout, resp.Body)
+	fmt.Println()
+	if resp.StatusCode >= 400 {
+		return ExitFailed
+	}
+	return ExitOK
+}
+
+func cmdHistory(base string, args []string) int {
+	fs := flag.NewFlagSet("history", flag.ContinueOnError)
+	limit := fs.Int("limit", 20, "max rows")
+	asJSON := fs.Bool("json", true, "JSON output")
+	fs.SetOutput(os.Stderr)
+	if err := fs.Parse(args); err != nil || fs.NArg() < 1 {
+		return ExitUsage
+	}
+	id := fs.Arg(0)
+	_ = limit
+	resp, err := client().Get(strings.TrimRight(base, "/") + "/api/v1/monitors/" + id)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return ExitUnavailable
+	}
+	defer resp.Body.Close()
+	if !*asJSON {
+		io.Copy(os.Stdout, resp.Body)
+		return ExitOK
+	}
+	io.Copy(os.Stdout, resp.Body)
+	fmt.Println()
+	return ExitOK
+}
+
+func cmdPost(base string, args []string, action string) int {
+	if len(args) < 1 {
+		return ExitUsage
+	}
+	resp, err := client().Post(strings.TrimRight(base, "/")+"/api/v1/monitors/"+args[0]+"/"+action, "application/json", nil)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return ExitUnavailable
+	}
+	defer resp.Body.Close()
+	io.Copy(os.Stdout, resp.Body)
+	fmt.Println()
+	if resp.StatusCode >= 400 {
+		return ExitFailed
+	}
+	return ExitOK
+}
+
+func cmdMaint(base string, args []string) int {
+	// Allow flags before or after the monitor id (Go's flag package stops at first operand).
+	var id string
+	forDur := "1h"
+	clear := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--clear" || a == "-clear":
+			clear = true
+		case a == "--for" && i+1 < len(args):
+			i++
+			forDur = args[i]
+		case strings.HasPrefix(a, "--for="):
+			forDur = strings.TrimPrefix(a, "--for=")
+		case strings.HasPrefix(a, "-"):
+			fmt.Fprintf(os.Stderr, "unknown flag %s\n", a)
+			return ExitUsage
+		default:
+			if id == "" {
+				id = a
+			} else {
+				fmt.Fprintln(os.Stderr, "unexpected argument", a)
+				return ExitUsage
+			}
+		}
+	}
+	if id == "" {
+		return ExitUsage
+	}
+	url := strings.TrimRight(base, "/") + "/api/v1/monitors/" + id + "/maintenance?duration=" + forDur
+	if clear {
+		url += "&clear=1"
+	}
+	resp, err := client().Post(url, "application/json", nil)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return ExitUnavailable
+	}
+	defer resp.Body.Close()
+	io.Copy(os.Stdout, resp.Body)
+	fmt.Println()
+	if resp.StatusCode >= 400 {
+		return ExitFailed
+	}
+	return ExitOK
+}
+
+// WaitHTTP waits until the daemon HTTP port accepts connections.
+func WaitHTTP(addr string, d time.Duration) error {
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		c, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
+		if err == nil {
+			_ = c.Close()
+			return nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return context.DeadlineExceeded
+}
