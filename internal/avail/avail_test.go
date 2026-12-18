@@ -1,7 +1,9 @@
 package avail
 
 import (
+	"encoding/json"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,5 +64,15 @@ func TestEmptyEligible(t *testing.T) {
 	})
 	if !math.IsNaN(rep.Availability) {
 		t.Fatalf("want NaN got %v", rep.Availability)
+	}
+	if rep.Coverage != 0 {
+		t.Fatalf("unknown-only window coverage want 0 got %v", rep.Coverage)
+	}
+	b, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"availability":null`) {
+		t.Fatalf("JSON should null availability: %s", b)
 	}
 }

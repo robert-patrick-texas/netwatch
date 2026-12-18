@@ -89,7 +89,23 @@ func (s *SQLite) PurgeRetention(ctx context.Context, now time.Time) error {
 	return err
 }
 
-// Compact15m merges 1m buckets into a 15m bucket for the aligned window containing t.
+// PutRollup overwrites a latency bucket (used by Compact15m so re-runs are idempotent).
+func (s *SQLite) PutRollup(ctx context.Context, b domain.LatencyBucket) error {
+	hist, _ := json.Marshal(b.Hist)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO latency_buckets(
+monitor_id,kind,start_at,end_at,sent,ok,lost,sum_rtt_ns,min_rtt_ns,max_rtt_ns,hist,sample_count)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(monitor_id,kind,start_at) DO UPDATE SET
+sent=excluded.sent, ok=excluded.ok, lost=excluded.lost, sum_rtt_ns=excluded.sum_rtt_ns,
+min_rtt_ns=excluded.min_rtt_ns, max_rtt_ns=excluded.max_rtt_ns, hist=excluded.hist, sample_count=excluded.sample_count,
+end_at=excluded.end_at`,
+		string(b.MonitorID), string(b.Kind),
+		b.Start.UTC().Format(time.RFC3339Nano), b.End.UTC().Format(time.RFC3339Nano),
+		b.Sent, b.OK, b.Lost, b.SumRTTNs, b.MinRTTNs, b.MaxRTTNs, string(hist), b.SampleCount)
+	return err
+}
+
+// Compact15m rebuilds the 15m bucket from 1m children (overwrite, not merge — idempotent).
 func (s *SQLite) Compact15m(ctx context.Context, id domain.MonitorID, t time.Time) error {
 	start, end := rollup.Align15m(t)
 	ones, err := s.ListBuckets(ctx, id, domain.Bucket1m, start, end)
@@ -106,5 +122,5 @@ func (s *SQLite) Compact15m(ctx context.Context, id domain.MonitorID, t time.Tim
 	if merged.SampleCount == 0 && merged.Sent == 0 {
 		return nil
 	}
-	return s.MergeRollup(ctx, merged)
+	return s.PutRollup(ctx, merged)
 }

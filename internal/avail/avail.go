@@ -51,9 +51,11 @@ func Compute(start, end time.Time, segs []Segment) domain.AvailabilityReport {
 		}
 	}
 
-	accounted := rep.UpNs + rep.DownNs + rep.UnknownNs + rep.ExcludedNs
+	// Coverage: fraction of the window with a known eligible or excluded state.
+	// Unknown gaps reduce coverage; they are not counted as "observed".
+	observed := rep.UpNs + rep.DownNs + rep.ExcludedNs
 	if window > 0 {
-		rep.Coverage = float64(accounted) / float64(window)
+		rep.Coverage = float64(observed) / float64(window)
 	}
 	elig := rep.UpNs + rep.DownNs
 	if elig == 0 {

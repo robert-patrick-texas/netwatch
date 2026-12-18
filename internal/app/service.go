@@ -309,10 +309,14 @@ func (s *Service) RunRetention(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// Compact the previous completed 15m window.
-	t := now.Add(-15 * time.Minute)
-	for _, m := range mons {
-		_ = p.Compact15m(ctx, m.ID, t)
+	// Compact every completed 15m window that still has 1m children (idempotent overwrite).
+	// Walk back through the 1m retention window so hourly ticks do not skip 3/4 of slots.
+	curStart, _ := rollup.Align15m(now)
+	oldest := now.Add(-domain.Bucket1mRetain)
+	for t := curStart.Add(-15 * time.Minute); !t.Before(oldest); t = t.Add(-15 * time.Minute) {
+		for _, m := range mons {
+			_ = p.Compact15m(ctx, m.ID, t)
+		}
 	}
 	if s.Spool != nil {
 		_ = s.Spool.Reclaim(ctx)

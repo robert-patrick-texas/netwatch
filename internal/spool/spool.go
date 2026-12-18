@@ -118,8 +118,16 @@ func (s *Spool) recoverOnOpen() error {
 			break
 		}
 		if string(hdr[0:4]) != magic {
-			s.degraded = true
-			return fmt.Errorf("spool corrupt magic at %d", off)
+			// Zero-filled or torn tail after last good frame: truncate and continue.
+			// Non-zero garbage mid-stream after a gap is still truncated (recoverable);
+			// only mark degraded when we had no prior good frame and the head is corrupt.
+			_ = s.f.Truncate(lastGood)
+			s.size = lastGood
+			if lastGood == 0 && off == 0 {
+				s.degraded = true
+				return fmt.Errorf("spool corrupt magic at %d", off)
+			}
+			break
 		}
 		seq := binary.BigEndian.Uint64(hdr[4:12])
 		plen := binary.BigEndian.Uint32(hdr[12:16])
@@ -157,7 +165,13 @@ func (s *Spool) recoverOnOpen() error {
 	if _, err := s.f.Seek(s.size, io.SeekStart); err != nil {
 		return err
 	}
-	s.nextSeq = maxSeq + 1
+	// After Reclaim empties the log, maxSeq is 0 but checkpoint may be high —
+	// never reuse seqs ≤ checkpoint or Replay/Reclaim will skip new records.
+	base := maxSeq
+	if s.check.Seq > base {
+		base = s.check.Seq
+	}
+	s.nextSeq = base + 1
 	if s.nextSeq == 0 {
 		s.nextSeq = 1
 	}

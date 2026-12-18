@@ -51,13 +51,15 @@ func (s *Scheduler) runOne(parent context.Context, m domain.Monitor, ev domain.E
 	var probeCtx context.Context
 	var cancel context.CancelFunc
 	if spreadN > 1 {
-		// Whole window budget: interval (capped).
+		// Whole window budget: interval (capped). Parent cancel yields a partial window
+		// (never_attempted) rather than inventing target timeouts.
 		budget := ev.Interval
 		if budget > 15*time.Minute {
 			budget = 15 * time.Minute
 		}
-		probeCtx, cancel = context.WithTimeout(context.WithoutCancel(parent), budget)
+		probeCtx, cancel = context.WithTimeout(parent, budget)
 	} else {
+		// Single probe: detach cancel so SIGTERM mid-RTT does not become a false timeout.
 		probeCtx, cancel = context.WithTimeout(context.WithoutCancel(parent), timeout)
 	}
 	defer cancel()
@@ -87,8 +89,13 @@ func (s *Scheduler) runOne(parent context.Context, m domain.Monitor, ev domain.E
 			MonitorID: m.ID, Outcome: domain.OutcomeError, Message: err.Error(), Sent: 1,
 		}
 	}
-	// Parent cancel during probe: drop observation (do not blame the target).
-	if parent.Err() != nil && probeCtx.Err() != nil {
+	// Parent cancel during single probe: drop (do not blame the target).
+	// Spread partial windows with attempted probes are persisted.
+	if parent.Err() != nil && spreadN <= 1 {
+		s.Log.Info("probe aborted on shutdown", "monitor", m.ID)
+		return
+	}
+	if parent.Err() != nil && obs.Sent == 0 && obs.NeverAttempted == 0 {
 		s.Log.Info("probe aborted on shutdown", "monitor", m.ID)
 		return
 	}

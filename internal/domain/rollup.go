@@ -1,6 +1,10 @@
 package domain
 
-import "time"
+import (
+	"encoding/json"
+	"math"
+	"time"
+)
 
 // BucketKind selects rollup resolution.
 type BucketKind string
@@ -44,13 +48,38 @@ type AvailabilityReport struct {
 	WindowStart time.Time `json:"window_start"`
 	WindowEnd   time.Time `json:"window_end"`
 
-	UpNs       int64   `json:"up_ns"`
-	DownNs     int64   `json:"down_ns"`
-	UnknownNs  int64   `json:"unknown_ns"`
-	ExcludedNs int64   `json:"excluded_ns"`
-	Coverage   float64 `json:"observed_coverage"` // (up+down+unknown+excluded omitted from denom) / window
-	Availability float64 `json:"availability"`     // up/(up+down); NaN if no eligible
-	SLATier    string  `json:"sla_tier"`          // never rounded up
+	UpNs         int64   `json:"up_ns"`
+	DownNs       int64   `json:"down_ns"`
+	UnknownNs    int64   `json:"unknown_ns"`
+	ExcludedNs   int64   `json:"excluded_ns"`
+	Coverage     float64 `json:"observed_coverage"` // (up+down+excluded) / window; unknown reduces coverage
+	Availability float64 `json:"availability"`      // up/(up+down); NaN if no eligible (JSON null)
+	SLATier      string  `json:"sla_tier"`          // never rounded up
+}
+
+// MarshalJSON encodes NaN availability as JSON null (valid for empty eligible windows).
+func (r AvailabilityReport) MarshalJSON() ([]byte, error) {
+	type alias struct {
+		WindowStart  time.Time `json:"window_start"`
+		WindowEnd    time.Time `json:"window_end"`
+		UpNs         int64     `json:"up_ns"`
+		DownNs       int64     `json:"down_ns"`
+		UnknownNs    int64     `json:"unknown_ns"`
+		ExcludedNs   int64     `json:"excluded_ns"`
+		Coverage     float64   `json:"observed_coverage"`
+		Availability *float64  `json:"availability"`
+		SLATier      string    `json:"sla_tier"`
+	}
+	a := alias{
+		WindowStart: r.WindowStart, WindowEnd: r.WindowEnd,
+		UpNs: r.UpNs, DownNs: r.DownNs, UnknownNs: r.UnknownNs, ExcludedNs: r.ExcludedNs,
+		Coverage: r.Coverage, SLATier: r.SLATier,
+	}
+	if !math.IsNaN(r.Availability) && !math.IsInf(r.Availability, 0) {
+		v := r.Availability
+		a.Availability = &v
+	}
+	return json.Marshal(a)
 }
 
 // SLATiers are comparison thresholds; never round up into a better tier.

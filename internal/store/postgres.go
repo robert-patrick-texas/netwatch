@@ -452,7 +452,22 @@ func (p *Postgres) PurgeRetention(ctx context.Context, now time.Time) error {
 	return err
 }
 
-// Compact15m merges 1m buckets into a 15m bucket for the aligned window containing t.
+// PutRollup overwrites a latency bucket (used by Compact15m so re-runs are idempotent).
+func (p *Postgres) PutRollup(ctx context.Context, b domain.LatencyBucket) error {
+	hist, _ := json.Marshal(b.Hist)
+	_, err := p.db.ExecContext(ctx, `INSERT INTO latency_buckets(
+monitor_id,kind,start_at,end_at,sent,ok,lost,sum_rtt_ns,min_rtt_ns,max_rtt_ns,hist,sample_count)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+ON CONFLICT(monitor_id,kind,start_at) DO UPDATE SET
+sent=EXCLUDED.sent, ok=EXCLUDED.ok, lost=EXCLUDED.lost, sum_rtt_ns=EXCLUDED.sum_rtt_ns,
+min_rtt_ns=EXCLUDED.min_rtt_ns, max_rtt_ns=EXCLUDED.max_rtt_ns, hist=EXCLUDED.hist, sample_count=EXCLUDED.sample_count,
+end_at=EXCLUDED.end_at`,
+		string(b.MonitorID), string(b.Kind), b.Start.UTC(), b.End.UTC(),
+		b.Sent, b.OK, b.Lost, b.SumRTTNs, b.MinRTTNs, b.MaxRTTNs, string(hist), b.SampleCount)
+	return err
+}
+
+// Compact15m rebuilds the 15m bucket from 1m children (overwrite, not merge — idempotent).
 func (p *Postgres) Compact15m(ctx context.Context, id domain.MonitorID, t time.Time) error {
 	start, end := rollup.Align15m(t)
 	ones, err := p.ListBuckets(ctx, id, domain.Bucket1m, start, end)
@@ -469,7 +484,7 @@ func (p *Postgres) Compact15m(ctx context.Context, id domain.MonitorID, t time.T
 	if merged.SampleCount == 0 && merged.Sent == 0 {
 		return nil
 	}
-	return p.MergeRollup(ctx, merged)
+	return p.PutRollup(ctx, merged)
 }
 
 // ExecSQL runs an arbitrary statement (tests / admin).

@@ -53,6 +53,93 @@ func TestAcceptCommitReplayContiguous(t *testing.T) {
 	}
 }
 
+func TestZeroFilledTornTailOpens(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir, &Options{Capacity: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	obs := domain.Observation{ID: "z", MonitorID: "m", Outcome: domain.OutcomeOK, FinishedAt: time.Now().UTC()}
+	if _, err := s.Accept(context.Background(), obs); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Sync()
+	_ = s.Close()
+
+	p := filepath.Join(dir, "observations.log")
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.Write(make([]byte, 64)) // zero-filled torn tail
+	_ = f.Close()
+
+	s2, err := Open(dir, &Options{Capacity: 1 << 20})
+	if err != nil {
+		t.Fatalf("zero torn tail should open: %v", err)
+	}
+	defer s2.Close()
+	pending, err := s2.Replay(context.Background())
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending=%v err=%v", pending, err)
+	}
+}
+
+func TestNextSeqSurvivesReclaimRestart(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir, &Options{Capacity: 1 << 20, SyncEvery: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var last domain.ObservationID
+	for i := 0; i < 3; i++ {
+		id := domain.ObservationID(domain.NewID())
+		last = id
+		if _, err := s.Accept(context.Background(), domain.Observation{
+			ID: id, MonitorID: "m", Outcome: domain.OutcomeOK, FinishedAt: time.Now().UTC(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Commit(context.Background(), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cp := s.Checkpoint().Seq
+	if err := s.Reclaim(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+
+	s2, err := Open(dir, &Options{Capacity: 1 << 20, SyncEvery: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	newID := domain.ObservationID(domain.NewID())
+	if _, err := s2.Accept(context.Background(), domain.Observation{
+		ID: newID, MonitorID: "m", Outcome: domain.OutcomeOK, FinishedAt: time.Now().UTC(), Message: "after-reclaim",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = s2.Sync()
+	pending, err := s2.Replay(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, o := range pending {
+		if o.ID == newID {
+			found = true
+		}
+		if o.ID == last {
+			t.Fatal("reclaimed id should not reappear")
+		}
+	}
+	if !found {
+		t.Fatalf("new obs not in replay (checkpoint=%d pending=%d)", cp, len(pending))
+	}
+}
+
 func TestTornTailTruncated(t *testing.T) {
 	dir := t.TempDir()
 	s, err := Open(dir, &Options{Capacity: 1 << 20})
