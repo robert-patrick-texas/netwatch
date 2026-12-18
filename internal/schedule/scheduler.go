@@ -132,9 +132,16 @@ func (s *Scheduler) tick(ctx context.Context, sem chan struct{}) {
 			continue
 		}
 		if s.running[m.ID] {
-			s.Metrics.MissedWork.Add(1)
+			// Still in-flight from prior slot — count skipped slots once, not every tick.
+			if slot > prev {
+				s.Metrics.MissedWork.Add(slot - prev)
+				s.lastSlot[m.ID] = slot
+			}
 			s.mu.Unlock()
 			continue
+		}
+		if slot > prev+1 {
+			s.Metrics.MissedWork.Add(slot - prev - 1)
 		}
 		s.running[m.ID] = true
 		s.lastSlot[m.ID] = slot
@@ -188,96 +195,9 @@ func phaseOffset(id domain.MonitorID, interval time.Duration) int64 {
 	return int64(h.Sum64() % uint64(interval))
 }
 
-func (s *Scheduler) runOne(ctx context.Context, m domain.Monitor, ev domain.EffectiveValue) {
-	ep, err := s.Store.GetEndpoint(ctx, m.EndpointID)
-	if err != nil {
-		s.Log.Error("endpoint", "err", err, "monitor", m.ID)
-		return
-	}
-	timeout := time.Duration(m.TimeoutNs)
-	if timeout <= 0 {
-		timeout = ev.Interval
-		if timeout > 10*time.Second {
-			timeout = 10 * time.Second
-		}
-	}
-	pctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	spec := domain.MonitorSpec{
-		MonitorID:      m.ID,
-		Name:           m.Name,
-		Type:           m.Type,
-		Target:         ep.Target,
-		IPFamily:       ep.IPFamily,
-		Params:         m.Params,
-		Interval:       ev.Interval,
-		Timeout:        timeout,
-		SpreadN:        m.SpreadN,
-		IntervalSource: ev.Source,
-	}
-	scheduled := s.Clock.Now()
-	s.Metrics.ScheduleLagNs.Store(0)
-	s.Metrics.ActiveWorkers.Add(1)
-	s.Metrics.ProbeStarts.Add(1)
-	defer s.Metrics.ActiveWorkers.Add(-1)
-
-	obs, err := s.Probes.Check(pctx, spec)
-	if err != nil {
-		obs = domain.Observation{
-			MonitorID: m.ID,
-			Outcome:   domain.OutcomeError,
-			Message:   err.Error(),
-			Sent:      1,
-		}
-	}
-	if obs.ID == "" {
-		obs.ID = domain.ObservationID(domain.NewID())
-	}
-	obs.MonitorID = m.ID
-	obs.ScheduledAt = scheduled
-	if obs.StartedAt.IsZero() {
-		obs.StartedAt = scheduled
-	}
-	if obs.FinishedAt.IsZero() {
-		obs.FinishedAt = s.Clock.Now()
-	}
-
-	id, err := s.Spool.Accept(ctx, obs)
-	if err != nil {
-		s.Log.Error("spool accept", "err", err)
-		return
-	}
-	obs.ID = id
-	if err := s.Store.ApplyObservation(ctx, obs); err != nil {
-		s.Log.Error("store apply", "err", err)
-		return
-	}
-	if !obs.CollectorSelf {
-		st, _ := s.Store.GetAlertState(ctx, m.ID)
-		st = domain.ApplyObservation(st, obs, m.FailThreshold, m.RecoverThreshold)
-		_ = s.Store.PutAlertState(ctx, st)
-	}
-	if err := s.Spool.Commit(ctx, id); err != nil {
-		s.Log.Error("spool commit", "err", err)
-	}
-}
-
 // RunOnce forces a single monitor check (CLI/API), with the same no-overlap lock.
+// It claims the current schedule slot so the ticker does not immediately re-fire.
 func (s *Scheduler) RunOnce(ctx context.Context, id domain.MonitorID) (domain.Observation, error) {
-	s.mu.Lock()
-	if s.running[id] {
-		s.mu.Unlock()
-		return domain.Observation{}, fmt.Errorf("monitor %s already running", id)
-	}
-	s.running[id] = true
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		delete(s.running, id)
-		s.mu.Unlock()
-	}()
-
 	m, err := s.Store.GetMonitor(ctx, id)
 	if err != nil {
 		return domain.Observation{}, err
@@ -291,6 +211,21 @@ func (s *Scheduler) RunOnce(ctx context.Context, id domain.MonitorID) (domain.Ob
 		return domain.Observation{}, err
 	}
 	ev := tree.ResolveInterval(m)
+
+	s.mu.Lock()
+	if s.running[id] {
+		s.mu.Unlock()
+		return domain.Observation{}, fmt.Errorf("monitor %s already running", id)
+	}
+	s.running[id] = true
+	s.lastSlot[id] = currentSlot(id, s.Clock.Now(), ev.Interval)
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.running, id)
+		s.mu.Unlock()
+	}()
+
 	s.runOne(ctx, m, ev)
 	obs, err := s.Store.ListObservations(ctx, id, 1)
 	if err != nil || len(obs) == 0 {

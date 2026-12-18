@@ -4,7 +4,7 @@ Single-binary Linux network availability monitor: daemon, CLI, SSH TUI, and embe
 
 **Provisional name:** `netwatch` (rename via `Makefile` `BINARY` + `internal/buildinfo.Name`).  
 **License:** Apache-2.0 (provisional).  
-**Status:** M1 vertical slice — see `docs/STATUS.md`.
+**Status:** M2 trustworthy collection — see `docs/STATUS.md`.
 
 ## Quick start (< 5 minutes)
 
@@ -17,22 +17,28 @@ make build
 export NETWATCH_URL=http://127.0.0.1:19850
 ./bin/netwatch add --name local-web --type http --target http://127.0.0.1:19850/api/v1/health
 ./bin/netwatch status
+./bin/netwatch avail <monitor-id> --window 24h
+./bin/netwatch buckets <monitor-id> --kind 1m
 ./bin/netwatch tui          # full-screen over SSH
 # open http://127.0.0.1:19850/
 ```
 
 ICMP checks need `CAP_NET_RAW` or a permissive `net.ipv4.ping_group_range`. Without it, ICMP monitors record a collector-side error (distinct from target down).
 
-## What M1 proves
+Optional Postgres:
 
-- Add HTTP and ICMP monitors via CLI; immediate observation
-- SQLite history; web + TUI status with interval source (monitor/group/default)
-- Failure → recovery thresholds; pause/resume; maintenance; daemon restart + spool replay
-- Bounded scheduler workers; minimal durable spool on the write path
+```bash
+./bin/netwatch daemon --data-dir ./data --http 127.0.0.1:19850 \
+  --pg-dsn 'postgres://netwatch:netwatch@127.0.0.1:5432/netwatch?sslmode=disable'
+```
 
-## Unproven in M1 (deferred)
+## What M2 proves
 
-Spool capacity / torn-tail / crash-kill recovery tests, spread polling, SLA math, Postgres, auth, full probe/notify matrix, packaging — see milestones in `docs/ARCHITECTURE.md`.
+- Spread probes (`--spread-n`), RFC 3550 jitter, degraded on partial loss
+- Time-weighted availability / SLA tiers (never round up); stale marking
+- 1m / 15m latency rollups with histogram percentiles; retention purge
+- Spool capacity, CRC frames, contiguous checkpoint, torn-tail recovery, kill -9 replay
+- SQLite + PostgreSQL behind the same store contracts
 
 ## Build
 
@@ -41,7 +47,7 @@ make build          # bin/netwatch
 make static         # CGO_ENABLED=0; check ldd
 make test && make vet
 make race           # when race detector available
-./scripts/smoke.sh  # end-to-end M1 acceptance
+./scripts/smoke.sh  # end-to-end acceptance
 ```
 
 ## Layout

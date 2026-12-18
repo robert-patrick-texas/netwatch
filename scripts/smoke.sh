@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# M1 smoke: daemon + HTTP fixture + ICMP + pause/resume + restart
+# M1/M2 smoke: daemon + HTTP fixture + ICMP + pause/resume + restart + spread/buckets/kill
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="${ROOT}/bin/netwatch"
@@ -135,6 +135,30 @@ done
 echo "== web UI =="
 curl -sf "$NETWATCH_URL/" | grep -q netwatch
 curl -sf "$NETWATCH_URL/api/v1/status" | grep -q local-http
+
+echo "== M2 spread + buckets + avail =="
+"$BIN" add --name spread-http --type http --target "http://127.0.0.1:${FIX_PORT}/" --interval 10s --spread-n 3 >/tmp/nw-spread-add.txt
+SPREAD_ID=$("$BIN" status --json | python3 -c 'import json,sys; print([r["monitor_id"] for r in json.load(sys.stdin) if r["name"]=="spread-http"][0])')
+# Immediate check uses spread; may take ~interval/n spacing — allow longer
+out=$("$BIN" check "$SPREAD_ID") || fail "spread check failed"
+echo "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("sent",0)>=1, d; assert d.get("outcome") in ("ok","degraded"), d; print("spread ok sent", d.get("sent"), "ok", d.get("ok"))'
+"$BIN" buckets "$SPREAD_ID" --window 1h | python3 -c 'import json,sys; d=json.load(sys.stdin); assert isinstance(d,list); print("buckets", len(d))'
+"$BIN" avail "$SPREAD_ID" --window 1h | python3 -c 'import json,sys; d=json.load(sys.stdin); assert "availability" in d or "sla_tier" in d; print("avail", d.get("sla_tier"), d.get("availability"))'
+
+echo "== M2 kill -9 mid-flight + restart replay =="
+# Queue a check then hard-kill; restart must still serve history
+("$BIN" check "$HTTP_ID" >/dev/null &) || true
+sleep 0.05
+kill -9 "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+"$BIN" daemon --data-dir "$DATA" --http "$ADDR" --workers 8 &
+DAEMON_PID=$!
+for i in $(seq 1 50); do
+  if curl -sf "$NETWATCH_URL/api/v1/health" >/dev/null; then break; fi
+  sleep 0.1
+done
+curl -sf "$NETWATCH_URL/api/v1/health" | python3 -c 'import json,sys; h=json.load(sys.stdin); assert h.get("ok"); print("health after kill", h.get("spool_checkpoint_seq"))'
+"$BIN" history "$HTTP_ID" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d)>=1; print("history after kill-9", len(d))'
 
 # Optional: ICMP must not false-positive on blackhole when caps present
 if getcap "$BIN" 2>/dev/null | grep -q cap_net_raw; then

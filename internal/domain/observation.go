@@ -22,6 +22,8 @@ type Observation struct {
 	Timeouts       int     `json:"timeouts"`
 	NeverAttempted int     `json:"never_attempted"`
 	RTTsNs         []int64 `json:"rtts_ns,omitempty"` // successful only
+	// JitterNs is RFC 3550 interarrival jitter over successful RTTs (nanoseconds).
+	JitterNs int64 `json:"jitter_ns,omitempty"`
 
 	// HTTP-ish optional fields
 	HTTPStatus int    `json:"http_status,omitempty"`
@@ -29,6 +31,8 @@ type Observation struct {
 
 	// CollectorSelf is true for collector-health observations (not target).
 	CollectorSelf bool `json:"collector_self,omitempty"`
+	// SpoolSeq is set by the spool layer for contiguous checkpointing (optional on wire).
+	SpoolSeq uint64 `json:"spool_seq,omitempty"`
 }
 
 // EffectiveInterval resolves monitor → nearest group → default.

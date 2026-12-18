@@ -3,11 +3,23 @@
 | Field | Value |
 |---|---|
 | Requirements | README + docs/ARCHITECTURE.md (full product table → M4) |
-| Current milestone | **M1 — Working vertical slice** (complete after review fixes) |
-| Implementation | Daemon, CLI, TUI, embedded web/API, SQLite, spool, HTTP/ICMP/TCP probes, group interval inheritance, pause/resume/maint, bounded scheduler |
-| Tests | `go test ./...` (incl. schedule), asserting `./scripts/smoke.sh` (pass; blackhole ICMP + orphan group) |
-| Independent review | `7457cd5`: **M1 PASS WITH NOTES** (smoke 3/3, 24-monitor cadence, raw+udp4 ICMP) |
-| Deferred | Spread, SLA/rollups, spool capacity & crash-kill, Postgres, auth, full probe/notify matrix, packaging release (M2–M4) |
+| Current milestone | **M2 — Trustworthy collection** |
+| Implementation | M1 + spread probes, RFC3550 jitter, time-weighted SLA, 1m/15m rollups + retention, capacity spool (CRC/seq/contiguous checkpoint/reclaim), Postgres store parity |
+| Tests | `go test ./...` (avail, rollup, spool, store contracts SQLite+PG, spread); `./scripts/smoke.sh` (incl. spread/buckets/avail + kill -9 replay) |
+| Independent review | Pending after M2 commit |
+| Deferred | Auth/roles, Unix socket peer cred, full probe/notify matrix, packaging release (M3–M4) |
+
+## M2 acceptance checklist
+
+- [x] Spread polling (N probes / window); partial window `never_attempted`; degraded on partial loss
+- [x] RFC 3550 interarrival jitter in nanoseconds on successful RTTs
+- [x] Time-weighted availability; paused/maint excluded; degraded=up; SLA tiers never round up
+- [x] MarkStale on status (2× interval)
+- [x] 1m / 15m latency buckets with mergeable log2 hist → P50/P90/P95; retention purge
+- [x] Spool capacity (default 4 GiB), CRC frames, contiguous checkpoint, torn-tail truncate, reclaim
+- [x] Postgres adapter + shared store contract tests (`NETWATCH_TEST_PG`)
+- [x] Daemon `--pg-dsn`, `--spool-dir`, `--spool-capacity`; CLI `--spread-n`, `avail`, `buckets`
+- [x] Smoke: spread check, buckets, avail, kill -9 + restart history
 
 ## M1 acceptance checklist
 
@@ -20,32 +32,21 @@
 
 ## Evidence (this environment)
 
-- Toolchain: Go **1.26.0** (module toolchain; host package was 1.22.2)
-- Static binary: `CGO_ENABLED=0` → `statically linked` / `not a dynamic executable`
-- ICMP: requires `setcap cap_net_raw+ep` or root; without it, `outcome=error` + `collector_self` (not target state)
-- With `cap_net_raw`: ICMP to 127.0.0.1 → `ok`; 192.0.2.1 → `timeout` even with distractor ping
-- Smoke asserts: down/recover, pause, maint clear, orphan group HTTP 400, history after restart
-
-## Review must-fixes applied
-
-1. ICMP echo reply type/ID/seq/peer matching; IPv4 header detection
-2. Scheduler per-slot `lastSlot` (no double-fire in 250ms window)
-3. Group create validates parent + allowed intervals; monitor type validated
-4. `RunOnce` rejects overlapping execution
-5. Smoke script hard-asserts gate criteria
+- Toolchain: Go **1.26.0**
+- Static binary: `CGO_ENABLED=0`
+- ICMP: requires `setcap cap_net_raw+ep` or root
+- Postgres: local `postgres://netwatch:netwatch@127.0.0.1:5432/netwatch?sslmode=disable`
 
 ## Unproven durability (do not claim)
 
-- Power-loss / kill -9 mid-fsync
-- Spool 4 GiB capacity enforcement & torn-tail recovery under load
-- Double-count immunity of rollups (no rollups yet)
-- Postgres parity
+- Power-loss mid-fsync (hardware)
+- Sustained 4 GiB spool fill under production load
+- Full maint/pause timeline history across restarts (approx. from current flags)
 
-## M1 exceptions vs full architecture
+## M2 vs full architecture
 
-| Item | M1 behavior | Planned |
+| Item | M2 behavior | Planned |
 |---|---|---|
-| Unix socket RPC | HTTP loopback only (`127.0.0.1:19850`) | M3 local sock + peer cred |
+| Unix socket RPC | HTTP loopback only | M3 local sock + peer cred |
 | Auth / roles | None (loopback trust) | M3 |
-| Spread probes | Field accepted; single probe executed | M2 |
-| Capacity spool | Append+sync+checkpoint only | M2 |
+| Notify / multi-probe matrix | HTTP/ICMP/TCP only | M3–M4 |

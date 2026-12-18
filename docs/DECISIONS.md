@@ -37,6 +37,8 @@
 
 | Topic | Choice |
 |---|---|
+| Postgres driver | `jackc/pgx/v5` stdlib adapter; same SQL shape as SQLite with `$n` placeholders |
+| Rollup hist | log2 ns buckets (64); mergeable; percentiles from successful RTTs only |
 
 ## D7 — Go toolchain 1.26 via `go.mod`
 

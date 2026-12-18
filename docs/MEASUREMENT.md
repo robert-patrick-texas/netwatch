@@ -14,7 +14,8 @@
 - **Single** (default): one probe per interval.
 - **Spread**: N probes spaced across the window (e.g. 5 ICMP @ 12s in 60s). Window `[T, T+interval)`. Deadline for probe i is start_i + per-probe timeout. Partial window on shutdown: store attempted counts only.
 - Fields: `sent`, `ok`, `timeouts`, `never_attempted`, `rtts_ns[]` (successful only). Timeout has no RTT.
-- Jitter (M2): RFC 3550-style interarrival jitter in nanoseconds on successful RTTs; estimator documented with units in M2.
+- Jitter: RFC 3550 interarrival jitter over successful RTTs, stored as `jitter_ns`.
+  Estimator: `J += (|D(i-1,i)| - J) / 16` where `D` is the difference of successive RTT samples (nanoseconds). Units: nanoseconds.
 
 ## States
 
@@ -63,8 +64,9 @@ Window 10:00–10:10 (UTC), interval 1m, fail=3, recover=2.
 
 Loss example (spread 5): sent=5, ok=3, timeouts=2 → loss=40%, RTTs for 3 successes only; state may be **degraded** if loss in (0,100%) per policy.
 
-## History / rollups (M2 detail; M1 stores raw)
+## History / rollups
 
-- Raw replies retained per spool/DB policy; product view: 1-minute resolution 30d; 15-minute UTC buckets to 400d.
-- Bucket preserves count, sum, min, max, mergeable histogram for P50/P90/P95.
+- Raw observations retained **7d**; product view: **1-minute** resolution **30d**; **15-minute** UTC buckets to **400d**.
+- Bucket preserves count, sum, min, max, mergeable log2 histogram for P50/P90/P95.
 - Mean = sum/count; loss = lost/sent; percentiles from successful replies only.
+- Daemon runs hourly purge + 1m→15m compact + spool reclaim.

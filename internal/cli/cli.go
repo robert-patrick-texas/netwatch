@@ -45,6 +45,10 @@ func Run(args []string) int {
 		return cmdCheck(base, args[1:])
 	case "history":
 		return cmdHistory(base, args[1:])
+	case "avail", "availability":
+		return cmdAvail(base, args[1:])
+	case "buckets":
+		return cmdBuckets(base, args[1:])
 	case "pause":
 		return cmdPost(base, args[1:], "pause")
 	case "resume":
@@ -63,19 +67,21 @@ func help(w io.Writer) int {
 	fmt.Fprintf(w, `%s — network availability monitor
 
 Usage:
-  %s daemon [flags]     Run collector daemon
+  %s daemon [flags]     Run collector daemon (--pg-dsn, --spool-dir, --spool-capacity)
   %s tui                Full-screen status (SSH-friendly)
   %s status [--json]    List monitor status
-  %s add --name N --type http|icmp|tcp --target T [--interval 1m]
+  %s add --name N --type http|icmp|tcp --target T [--interval 1m] [--spread-n N]
   %s check <monitor-id>
   %s history <monitor-id> [--limit 20] [--json]
+  %s avail <monitor-id> [--window 24h]
+  %s buckets <monitor-id> [--kind 1m|15m] [--window 2h]
   %s pause|resume <monitor-id>
   %s maint <monitor-id> --for 1h | --clear
   %s health
   %s version
 
 Env: NETWATCH_URL (default http://%s)
-`, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.DefaultHTTPAddr)
+`, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.DefaultHTTPAddr)
 	return ExitUsage
 }
 
@@ -172,6 +178,7 @@ func cmdAdd(base string, args []string) int {
 	typ := fs.String("type", "http", "http|icmp|tcp")
 	target := fs.String("target", "", "URL, host, or host:port")
 	interval := fs.String("interval", "", "10s|30s|1m|5m|10m|15m")
+	spreadN := fs.Int("spread-n", 1, "probes per interval (1=single, >1=spread)")
 	expect := fs.Int("expect-status", 200, "expected HTTP status")
 	fs.SetOutput(os.Stderr)
 	if err := fs.Parse(args); err != nil {
@@ -181,9 +188,13 @@ func cmdAdd(base string, args []string) int {
 		fmt.Fprintln(os.Stderr, "--name and --target required")
 		return ExitUsage
 	}
+	if *spreadN < 1 {
+		fmt.Fprintln(os.Stderr, "--spread-n must be >= 1")
+		return ExitUsage
+	}
 	req := app.AddMonitorRequest{
 		Name: *name, Type: domain.CheckType(*typ), Target: *target,
-		Params: map[string]string{},
+		Params: map[string]string{}, SpreadN: *spreadN,
 	}
 	if *typ == "http" {
 		req.Params["expect_status"] = fmt.Sprintf("%d", *expect)
@@ -263,6 +274,53 @@ func cmdHistory(base string, args []string) int {
 	}
 	io.Copy(os.Stdout, resp.Body)
 	fmt.Println()
+	return ExitOK
+}
+
+func cmdAvail(base string, args []string) int {
+	fs := flag.NewFlagSet("avail", flag.ContinueOnError)
+	window := fs.String("window", "24h", "lookback window")
+	fs.SetOutput(os.Stderr)
+	if err := fs.Parse(args); err != nil || fs.NArg() < 1 {
+		return ExitUsage
+	}
+	id := fs.Arg(0)
+	url := fmt.Sprintf("%s/api/v1/monitors/%s/availability?window=%s", strings.TrimRight(base, "/"), id, *window)
+	resp, err := client().Get(url)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return ExitUnavailable
+	}
+	defer resp.Body.Close()
+	io.Copy(os.Stdout, resp.Body)
+	fmt.Println()
+	if resp.StatusCode >= 400 {
+		return ExitFailed
+	}
+	return ExitOK
+}
+
+func cmdBuckets(base string, args []string) int {
+	fs := flag.NewFlagSet("buckets", flag.ContinueOnError)
+	kind := fs.String("kind", "1m", "1m|15m")
+	window := fs.String("window", "2h", "lookback window")
+	fs.SetOutput(os.Stderr)
+	if err := fs.Parse(args); err != nil || fs.NArg() < 1 {
+		return ExitUsage
+	}
+	id := fs.Arg(0)
+	url := fmt.Sprintf("%s/api/v1/monitors/%s/buckets?kind=%s&window=%s", strings.TrimRight(base, "/"), id, *kind, *window)
+	resp, err := client().Get(url)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return ExitUnavailable
+	}
+	defer resp.Body.Close()
+	io.Copy(os.Stdout, resp.Body)
+	fmt.Println()
+	if resp.StatusCode >= 400 {
+		return ExitFailed
+	}
 	return ExitOK
 }
 

@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"time"
 
+	"netwatch/internal/avail"
 	"netwatch/internal/domain"
 	"netwatch/internal/policy"
+	"netwatch/internal/rollup"
 	"netwatch/internal/schedule"
 	"netwatch/internal/spool"
 	"netwatch/internal/store"
@@ -29,6 +31,7 @@ type AddMonitorRequest struct {
 	Params   map[string]string `json:"params,omitempty"`
 	IPFamily domain.IPFamily   `json:"ip_family,omitempty"`
 	HostName string            `json:"host_name,omitempty"`
+	SpreadN  int               `json:"spread_n,omitempty"`
 }
 
 // StatusRow is a monitor status line for CLI/TUI/web.
@@ -45,13 +48,28 @@ type StatusRow struct {
 	Paused            bool              `json:"paused"`
 	Maintenance       bool              `json:"maintenance"`
 	LastRTTNs         int64             `json:"last_rtt_ns,omitempty"`
+	JitterNs          int64             `json:"jitter_ns,omitempty"`
+	SpreadN           int               `json:"spread_n,omitempty"`
 	Message           string            `json:"message,omitempty"`
 	CollectorDegraded bool              `json:"collector_degraded"`
 }
 
+// BucketView is a latency rollup with computed percentiles.
+type BucketView struct {
+	domain.LatencyBucket
+	Mean   float64 `json:"mean_rtt_ns"`
+	Loss   float64 `json:"loss"`
+	P50Ns  int64   `json:"p50_ns"`
+	P90Ns  int64   `json:"p90_ns"`
+	P95Ns  int64   `json:"p95_ns"`
+}
+
 func (s *Service) EnsureRoot(ctx context.Context) (domain.GroupID, error) {
-	if sq, ok := s.Store.(*store.SQLite); ok {
-		return sq.EnsureRootGroup(ctx)
+	switch st := s.Store.(type) {
+	case *store.SQLite:
+		return st.EnsureRootGroup(ctx)
+	case *store.Postgres:
+		return st.EnsureRootGroup(ctx)
 	}
 	groups, err := s.Store.ListGroups(ctx)
 	if err != nil {
@@ -105,10 +123,14 @@ func (s *Service) AddMonitor(ctx context.Context, req AddMonitorRequest) (domain
 	if err := s.Store.UpsertEndpoint(ctx, ep); err != nil {
 		return domain.Monitor{}, err
 	}
+	spread := req.SpreadN
+	if spread <= 0 {
+		spread = 1
+	}
 	m := domain.Monitor{
 		ID: domain.MonitorID(domain.NewID()), EndpointID: ep.ID, PrimaryGroup: gid,
 		Name: req.Name, Type: req.Type, Params: req.Params,
-		IntervalNs: int64(req.Interval), SpreadN: 1,
+		IntervalNs: int64(req.Interval), SpreadN: spread,
 		FailThreshold: domain.DefaultFailThreshold, RecoverThreshold: domain.DefaultRecoverThreshold,
 		CreatedAt: now, UpdatedAt: now,
 	}
@@ -139,19 +161,24 @@ func (s *Service) ListStatus(ctx context.Context) ([]StatusRow, error) {
 	for _, e := range eps {
 		epByID[e.ID] = e
 	}
-	spoolDeg := s.Spool != nil && s.Spool.Degraded()
+	spoolDeg := s.Spool != nil && (s.Spool.Degraded() || s.Spool.GapExposed())
+	now := time.Now().UTC()
 	var rows []StatusRow
 	for _, m := range monitors {
 		st, _ := s.Store.GetAlertState(ctx, m.ID)
 		ev := tree.ResolveInterval(m)
 		ep := epByID[m.EndpointID]
+		staleAfter := ev.Interval * time.Duration(domain.DefaultStaleMult)
+		if !m.Paused {
+			st = domain.MarkStale(st, now, staleAfter)
+		}
 		row := StatusRow{
 			MonitorID: m.ID, Name: m.Name, Type: m.Type, Target: ep.Target,
 			State: st.State, LastOutcome: st.LastOutcome, LastAt: st.LastAt,
 			Interval: ev.Interval, IntervalSource: ev.Source,
-			Paused: m.Paused, CollectorDegraded: spoolDeg,
+			Paused: m.Paused, SpreadN: m.SpreadN, CollectorDegraded: spoolDeg,
 		}
-		if m.MaintenanceUntil != nil && m.MaintenanceUntil.After(time.Now().UTC()) {
+		if m.MaintenanceUntil != nil && m.MaintenanceUntil.After(now) {
 			row.Maintenance = true
 		}
 		if obs, err := s.Store.ListObservations(ctx, m.ID, 1); err == nil && len(obs) > 0 {
@@ -162,6 +189,7 @@ func (s *Service) ListStatus(ctx context.Context) ([]StatusRow, error) {
 			if len(obs[0].RTTsNs) > 0 {
 				row.LastRTTNs = obs[0].RTTsNs[0]
 			}
+			row.JitterNs = obs[0].JitterNs
 			if st.LastAt.IsZero() {
 				row.LastOutcome = obs[0].Outcome
 				row.LastAt = obs[0].FinishedAt
@@ -173,6 +201,123 @@ func (s *Service) ListStatus(ctx context.Context) ([]StatusRow, error) {
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+// Availability computes a time-weighted SLA report for a monitor over [from, to).
+func (s *Service) Availability(ctx context.Context, id domain.MonitorID, from, to time.Time) (domain.AvailabilityReport, error) {
+	m, err := s.Store.GetMonitor(ctx, id)
+	if err != nil {
+		return domain.AvailabilityReport{}, err
+	}
+	obs, err := s.Store.ListObservations(ctx, id, 10_000)
+	if err != nil {
+		return domain.AvailabilityReport{}, err
+	}
+	// ListObservations is newest-first; reverse for chronological walk.
+	for i, j := 0, len(obs)-1; i < j; i, j = i+1, j-1 {
+		obs[i], obs[j] = obs[j], obs[i]
+	}
+	var filtered []domain.Observation
+	for _, o := range obs {
+		if o.FinishedAt.Before(from) || !o.FinishedAt.Before(to) {
+			continue
+		}
+		if o.CollectorSelf {
+			continue
+		}
+		filtered = append(filtered, o)
+	}
+	groups, err := s.Store.ListGroups(ctx)
+	if err != nil {
+		return domain.AvailabilityReport{}, err
+	}
+	tree, err := policy.NewTree(groups)
+	if err != nil {
+		return domain.AvailabilityReport{}, err
+	}
+	ev := tree.ResolveInterval(m)
+	staleAfter := ev.Interval * time.Duration(domain.DefaultStaleMult)
+	var maint, paused []avail.TimeRange
+	if m.MaintenanceUntil != nil {
+		// Approximate: treat current maint window as ending at MaintenanceUntil
+		// starting at from if still active (full history of maint intervals is M3).
+		start := from
+		if m.UpdatedAt.After(from) {
+			start = m.UpdatedAt
+		}
+		if m.MaintenanceUntil.After(from) {
+			end := *m.MaintenanceUntil
+			if end.After(to) {
+				end = to
+			}
+			if end.After(start) {
+				maint = append(maint, avail.TimeRange{Start: start, End: end})
+			}
+		}
+	}
+	if m.Paused {
+		paused = append(paused, avail.TimeRange{Start: from, End: to})
+	}
+	failTh, recoverTh := m.FailThreshold, m.RecoverThreshold
+	return avail.FromObservations(from, to, filtered, failTh, recoverTh, staleAfter, maint, paused), nil
+}
+
+// Buckets returns latency rollups with percentiles for a monitor.
+func (s *Service) Buckets(ctx context.Context, id domain.MonitorID, kind domain.BucketKind, from, to time.Time) ([]BucketView, error) {
+	rs, ok := s.Store.(interface {
+		ListBuckets(context.Context, domain.MonitorID, domain.BucketKind, time.Time, time.Time) ([]domain.LatencyBucket, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("store does not support rollups")
+	}
+	if kind == "" {
+		kind = domain.Bucket1m
+	}
+	buckets, err := rs.ListBuckets(ctx, id, kind, from, to)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]BucketView, 0, len(buckets))
+	for _, b := range buckets {
+		out = append(out, BucketView{
+			LatencyBucket: b,
+			Mean:          rollup.Mean(b),
+			Loss:          rollup.Loss(b),
+			P50Ns:         rollup.Percentile(b.Hist, 0.50),
+			P90Ns:         rollup.Percentile(b.Hist, 0.90),
+			P95Ns:         rollup.Percentile(b.Hist, 0.95),
+		})
+	}
+	return out, nil
+}
+
+// RunRetention purges old raw/rollup data and compacts recent 1m → 15m buckets.
+func (s *Service) RunRetention(ctx context.Context) error {
+	now := time.Now().UTC()
+	type purger interface {
+		PurgeRetention(context.Context, time.Time) error
+		Compact15m(context.Context, domain.MonitorID, time.Time) error
+	}
+	p, ok := s.Store.(purger)
+	if !ok {
+		return nil
+	}
+	if err := p.PurgeRetention(ctx, now); err != nil {
+		return err
+	}
+	mons, err := s.Store.ListMonitors(ctx)
+	if err != nil {
+		return err
+	}
+	// Compact the previous completed 15m window.
+	t := now.Add(-15 * time.Minute)
+	for _, m := range mons {
+		_ = p.Compact15m(ctx, m.ID, t)
+	}
+	if s.Spool != nil {
+		_ = s.Spool.Reclaim(ctx)
+	}
+	return nil
 }
 
 func (s *Service) Pause(ctx context.Context, id domain.MonitorID) error {
@@ -245,6 +390,13 @@ func (s *Service) Health(ctx context.Context) map[string]any {
 	out := map[string]any{
 		"ok":             true,
 		"spool_degraded": s.Spool != nil && s.Spool.Degraded(),
+		"spool_full":     s.Spool != nil && s.Spool.Full(),
+		"spool_gap":      s.Spool != nil && s.Spool.GapExposed(),
+	}
+	if s.Spool != nil {
+		out["spool_size"] = s.Spool.Size()
+		cp := s.Spool.Checkpoint()
+		out["spool_checkpoint_seq"] = cp.Seq
 	}
 	if s.Scheduler != nil {
 		out["active_workers"] = s.Scheduler.Metrics.ActiveWorkers.Load()

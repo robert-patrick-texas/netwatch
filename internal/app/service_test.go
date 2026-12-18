@@ -30,7 +30,7 @@ func TestAddHTTPAndObserve(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	sp, err := spool.Open(filepath.Join(dir, "spool"))
+	sp, err := spool.Open(filepath.Join(dir, "spool"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

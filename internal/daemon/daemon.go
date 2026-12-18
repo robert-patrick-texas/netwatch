@@ -29,6 +29,9 @@ func Run(args []string) int {
 	dataDir := fs.String("data-dir", defaultDataDir(), "state directory")
 	httpAddr := fs.String("http", buildinfo.DefaultHTTPAddr, "HTTP listen address")
 	workers := fs.Int("workers", 64, "max concurrent probes")
+	pgDSN := fs.String("pg-dsn", "", "PostgreSQL DSN (empty = SQLite under data-dir)")
+	spoolDirFlag := fs.String("spool-dir", "", "spool directory (default: <data-dir>/spool)")
+	spoolCap := fs.Int64("spool-capacity", 4<<30, "spool capacity in bytes (default 4GiB)")
 	fs.SetOutput(os.Stderr)
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -39,29 +42,52 @@ func Run(args []string) int {
 		log.Error("data dir", "err", err)
 		return 1
 	}
-	dbPath := filepath.Join(*dataDir, "netwatch.db")
-	spoolDir := filepath.Join(*dataDir, "spool")
 
-	st, err := store.OpenSQLite(dbPath)
-	if err != nil {
-		log.Error("sqlite", "err", err)
-		return 1
+	var st store.Store
+	var err error
+	if *pgDSN != "" {
+		st, err = store.OpenPostgres(*pgDSN)
+		if err != nil {
+			log.Error("postgres", "err", err)
+			return 1
+		}
+		log.Info("store backend", "backend", "postgres")
+	} else {
+		dbPath := filepath.Join(*dataDir, "netwatch.db")
+		st, err = store.OpenSQLite(dbPath)
+		if err != nil {
+			log.Error("sqlite", "err", err)
+			return 1
+		}
+		log.Info("store backend", "backend", "sqlite", "path", dbPath)
 	}
 	defer st.Close()
 
-	if _, err := st.EnsureRootGroup(context.Background()); err != nil {
-		log.Error("root group", "err", err)
-		return 1
+	switch x := st.(type) {
+	case *store.SQLite:
+		if _, err := x.EnsureRootGroup(context.Background()); err != nil {
+			log.Error("root group", "err", err)
+			return 1
+		}
+	case *store.Postgres:
+		if _, err := x.EnsureRootGroup(context.Background()); err != nil {
+			log.Error("root group", "err", err)
+			return 1
+		}
 	}
 
-	sp, err := spool.Open(spoolDir)
+	spoolDir := *spoolDirFlag
+	if spoolDir == "" {
+		spoolDir = filepath.Join(*dataDir, "spool")
+	}
+	sp, err := spool.Open(spoolDir, &spool.Options{Capacity: *spoolCap})
 	if err != nil {
 		log.Error("spool", "err", err)
 		return 1
 	}
 	defer sp.Close()
 
-	// Replay uncommitted tail (M1 best-effort).
+	// Replay uncommitted tail.
 	if pending, err := sp.Replay(context.Background()); err != nil {
 		log.Warn("spool replay", "err", err)
 	} else {
@@ -85,6 +111,22 @@ func Run(args []string) int {
 	defer cancel()
 	sched.Start(ctx)
 
+	// Retention + compact + spool reclaim every hour.
+	go func() {
+		t := time.NewTicker(time.Hour)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if err := svc.RunRetention(context.Background()); err != nil {
+					log.Warn("retention", "err", err)
+				}
+			}
+		}
+	}()
+
 	srv := api.New(svc)
 	httpSrv := &http.Server{Addr: *httpAddr, Handler: srv.Handler()}
 	ln, err := net.Listen("tcp", *httpAddr)
@@ -92,7 +134,7 @@ func Run(args []string) int {
 		log.Error("listen", "err", err)
 		return 1
 	}
-	log.Info("daemon listening", "http", ln.Addr().String(), "data", *dataDir, "version", buildinfo.Version)
+	log.Info("daemon listening", "http", ln.Addr().String(), "data", *dataDir, "spool", spoolDir, "version", buildinfo.Version)
 
 	errCh := make(chan error, 1)
 	go func() {

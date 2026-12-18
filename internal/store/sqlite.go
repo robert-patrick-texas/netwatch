@@ -56,15 +56,27 @@ CREATE TABLE IF NOT EXISTS observations (
   id TEXT PRIMARY KEY, monitor_id TEXT NOT NULL, scheduled_at TEXT, started_at TEXT, finished_at TEXT,
   elapsed_ns INTEGER, outcome TEXT, message TEXT,
   sent INTEGER, ok INTEGER, timeouts INTEGER, never_attempted INTEGER,
-  rtts_ns TEXT, http_status INTEGER, resolved_ip TEXT, collector_self INTEGER
+  rtts_ns TEXT, jitter_ns INTEGER, http_status INTEGER, resolved_ip TEXT, collector_self INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_obs_monitor_time ON observations(monitor_id, finished_at DESC);
 CREATE TABLE IF NOT EXISTS alert_state (
   monitor_id TEXT PRIMARY KEY, state TEXT, consecutive_fail INTEGER, consecutive_ok INTEGER,
   last_outcome TEXT, last_at TEXT, updated_at TEXT
 );
+CREATE TABLE IF NOT EXISTS latency_buckets (
+  monitor_id TEXT NOT NULL, kind TEXT NOT NULL, start_at TEXT NOT NULL, end_at TEXT NOT NULL,
+  sent INTEGER, ok INTEGER, lost INTEGER, sum_rtt_ns INTEGER, min_rtt_ns INTEGER, max_rtt_ns INTEGER,
+  hist TEXT, sample_count INTEGER,
+  PRIMARY KEY (monitor_id, kind, start_at)
+);
+CREATE INDEX IF NOT EXISTS idx_buckets_kind_start ON latency_buckets(kind, start_at);
 `)
-	return err
+	if err != nil {
+		return err
+	}
+	// Best-effort additive column for upgrades from M1 schemas.
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE observations ADD COLUMN jitter_ns INTEGER DEFAULT 0`)
+	return nil
 }
 
 func tagsJSON(tags []string) string {
@@ -294,14 +306,14 @@ func (s *SQLite) ApplyObservation(ctx context.Context, obs domain.Observation) e
 		cs = 1
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO observations(
-id,monitor_id,scheduled_at,started_at,finished_at,elapsed_ns,outcome,message,sent,ok,timeouts,never_attempted,rtts_ns,http_status,resolved_ip,collector_self)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+id,monitor_id,scheduled_at,started_at,finished_at,elapsed_ns,outcome,message,sent,ok,timeouts,never_attempted,rtts_ns,jitter_ns,http_status,resolved_ip,collector_self)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		string(obs.ID), string(obs.MonitorID),
 		obs.ScheduledAt.UTC().Format(time.RFC3339Nano),
 		obs.StartedAt.UTC().Format(time.RFC3339Nano),
 		obs.FinishedAt.UTC().Format(time.RFC3339Nano),
 		obs.ElapsedNs, string(obs.Outcome), obs.Message,
-		obs.Sent, obs.OK, obs.Timeouts, obs.NeverAttempted, string(rtts),
+		obs.Sent, obs.OK, obs.Timeouts, obs.NeverAttempted, string(rtts), obs.JitterNs,
 		obs.HTTPStatus, obs.ResolvedIP, cs)
 	return err
 }
@@ -310,7 +322,7 @@ func (s *SQLite) ListObservations(ctx context.Context, monitorID domain.MonitorI
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,monitor_id,scheduled_at,started_at,finished_at,elapsed_ns,outcome,message,sent,ok,timeouts,never_attempted,rtts_ns,http_status,resolved_ip,collector_self
+	rows, err := s.db.QueryContext(ctx, `SELECT id,monitor_id,scheduled_at,started_at,finished_at,elapsed_ns,outcome,message,sent,ok,timeouts,never_attempted,rtts_ns,COALESCE(jitter_ns,0),http_status,resolved_ip,collector_self
 FROM observations WHERE monitor_id=? ORDER BY finished_at DESC LIMIT ?`, string(monitorID), limit)
 	if err != nil {
 		return nil, err
@@ -320,9 +332,9 @@ FROM observations WHERE monitor_id=? ORDER BY finished_at DESC LIMIT ?`, string(
 	for rows.Next() {
 		var o domain.Observation
 		var id, mid, sched, start, fin, outcome, msg, rtts, rip string
-		var elapsed int64
+		var elapsed, jitter int64
 		var sent, okc, timeouts, never, httpSt, cs int
-		if err := rows.Scan(&id, &mid, &sched, &start, &fin, &elapsed, &outcome, &msg, &sent, &okc, &timeouts, &never, &rtts, &httpSt, &rip, &cs); err != nil {
+		if err := rows.Scan(&id, &mid, &sched, &start, &fin, &elapsed, &outcome, &msg, &sent, &okc, &timeouts, &never, &rtts, &jitter, &httpSt, &rip, &cs); err != nil {
 			return nil, err
 		}
 		o.ID = domain.ObservationID(id)
@@ -335,6 +347,7 @@ FROM observations WHERE monitor_id=? ORDER BY finished_at DESC LIMIT ?`, string(
 		o.Message = msg
 		o.Sent, o.OK, o.Timeouts, o.NeverAttempted = sent, okc, timeouts, never
 		_ = json.Unmarshal([]byte(rtts), &o.RTTsNs)
+		o.JitterNs = jitter
 		o.HTTPStatus = httpSt
 		o.ResolvedIP = rip
 		o.CollectorSelf = cs != 0

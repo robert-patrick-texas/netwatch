@@ -31,6 +31,6 @@ Unsynced tail (appended but not yet fsynced) is **explicitly at risk**.
 
 `usable_bytes / measured_encoded_bytes_per_second` (runtime metric). Temporary outage ≠ restore from older backup after reclaim (data between backup and reclaim is gone).
 
-## M1 scope
+## M2 implementation
 
-Minimal framed append log + fsync cadence + checkpoint file + replay on startup. Capacity enforcement and torn-tail tests are **M2**; M1 documents them as unproven.
+Framed log (`NWSP` + seq + length + payload + CRC32). Contiguous checkpoint advances only when seq `checkpoint+1` is DB-acked. Torn/corrupt tails are truncated on open. Capacity refuse sets `full`/`gap`/`degraded`; `Reclaim` rewrites the file to drop ≤ checkpoint. Power-loss mid-fsync remains unproven.

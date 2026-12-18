@@ -114,13 +114,21 @@ func (s *Server) handleMonitorSub(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(404)
 		return
 	}
-	if r.Method != http.MethodPost {
-		w.WriteHeader(405)
-		return
-	}
-	if !sameOriginWrite(r) {
-		writeJSON(w, 403, map[string]string{"error": "cross-site writes refused"})
-		return
+	// Read endpoints (availability / buckets) allow GET.
+	if parts[1] == "availability" || parts[1] == "buckets" {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(405)
+			return
+		}
+	} else {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(405)
+			return
+		}
+		if !sameOriginWrite(r) {
+			writeJSON(w, 403, map[string]string{"error": "cross-site writes refused"})
+			return
+		}
 	}
 	switch parts[1] {
 	case "pause":
@@ -152,9 +160,49 @@ func (s *Server) handleMonitorSub(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeErr(w, s.Svc.SetMaintenance(r.Context(), id, until))
+	case "availability":
+		from, to := parseWindow(r, 24*time.Hour)
+		rep, err := s.Svc.Availability(r.Context(), id, from, to)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, rep)
+	case "buckets":
+		kind := domain.BucketKind(r.URL.Query().Get("kind"))
+		if kind == "" {
+			kind = domain.Bucket1m
+		}
+		from, to := parseWindow(r, 2*time.Hour)
+		buckets, err := s.Svc.Buckets(r.Context(), id, kind, from, to)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, buckets)
 	default:
 		w.WriteHeader(404)
 	}
+}
+
+func parseWindow(r *http.Request, defSpan time.Duration) (time.Time, time.Time) {
+	to := time.Now().UTC()
+	from := to.Add(-defSpan)
+	if v := r.URL.Query().Get("to"); v != "" {
+		if t, err := time.Parse(time.RFC3339, v); err == nil {
+			to = t.UTC()
+		}
+	}
+	if v := r.URL.Query().Get("from"); v != "" {
+		if t, err := time.Parse(time.RFC3339, v); err == nil {
+			from = t.UTC()
+		}
+	} else if v := r.URL.Query().Get("window"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil {
+			from = to.Add(-d)
+		}
+	}
+	return from, to
 }
 
 func writeErr(w http.ResponseWriter, err error) {
