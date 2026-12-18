@@ -69,19 +69,19 @@ func Check(ctx context.Context, metadataURL string) (Result, error) {
 	}
 	latest := strings.TrimPrefix(rel.TagName, "v")
 	res.Latest = latest
-	res.UpdateAvailable = latest != "" && latest != buildinfo.Version && !strings.HasPrefix(buildinfo.Version, latest)
+	res.UpdateAvailable = newerVersion(latest, buildinfo.Version)
 	want := fmt.Sprintf("netwatch_%s_%s", runtime.GOOS, runtime.GOARCH)
 	for _, a := range rel.Assets {
 		n := strings.ToLower(a.Name)
 		if strings.Contains(n, "checksum") || strings.HasSuffix(n, ".sha256") || n == "sha256sums.txt" {
 			res.ChecksumURL = a.BrowserDownloadURL
 		}
-		if strings.Contains(n, want) || (runtime.GOOS == "linux" && runtime.GOARCH == "amd64" && (n == "netwatch" || strings.HasSuffix(n, "_linux_amd64"))) {
+		if strings.Contains(n, want) || (runtime.GOOS == "linux" && runtime.GOARCH == "amd64" && (n == "netwatch" || strings.HasSuffix(n, "_linux_amd64") || strings.HasSuffix(n, "-linux-amd64"))) {
+			if strings.HasSuffix(n, ".tgz") || strings.HasSuffix(n, ".tar.gz") || strings.HasSuffix(n, ".deb") {
+				continue
+			}
 			res.AssetURL = a.BrowserDownloadURL
 		}
-	}
-	if res.AssetURL == "" && len(rel.Assets) == 1 {
-		res.AssetURL = rel.Assets[0].BrowserDownloadURL
 	}
 	if !res.UpdateAvailable {
 		res.Message = "already on latest (or no newer tag)"
@@ -152,6 +152,37 @@ func Apply(ctx context.Context, metadataURL, destPath string) (Result, error) {
 	res.AppliedPath = destPath
 	res.Message = "replaced binary; previous saved as " + backup + "; restart daemon to run new version"
 	return res, nil
+}
+
+// newerVersion reports whether latest is strictly newer than current (simple dotted numeric compare).
+func newerVersion(latest, current string) bool {
+	latest = strings.TrimPrefix(strings.Split(latest, "-")[0], "v")
+	current = strings.TrimPrefix(strings.Split(current, "-")[0], "v")
+	if latest == "" || latest == current {
+		return false
+	}
+	lp := strings.Split(latest, ".")
+	cp := strings.Split(current, ".")
+	n := len(lp)
+	if len(cp) > n {
+		n = len(cp)
+	}
+	for i := 0; i < n; i++ {
+		var l, c int
+		if i < len(lp) {
+			fmt.Sscanf(lp[i], "%d", &l)
+		}
+		if i < len(cp) {
+			fmt.Sscanf(cp[i], "%d", &c)
+		}
+		if l > c {
+			return true
+		}
+		if l < c {
+			return false
+		}
+	}
+	return false
 }
 
 func verifyChecksum(ctx context.Context, url, assetBase, gotHex string) error {

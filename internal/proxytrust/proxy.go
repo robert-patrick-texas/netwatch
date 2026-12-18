@@ -45,16 +45,8 @@ func ParseCIDRs(s string) ([]*net.IPNet, error) {
 	return out, nil
 }
 
-func (t *Trust) trusted(r *http.Request) bool {
-	if t == nil || len(t.Nets) == 0 {
-		return false
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
-	ip := net.ParseIP(host)
-	if ip == nil {
+func (t *Trust) contains(ip net.IP) bool {
+	if t == nil || ip == nil {
 		return false
 	}
 	for _, n := range t.Nets {
@@ -65,17 +57,41 @@ func (t *Trust) trusted(r *http.Request) bool {
 	return false
 }
 
+func (t *Trust) trustedPeer(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	return t.contains(net.ParseIP(host))
+}
+
+// clientFromXFF walks X-Forwarded-For right-to-left, skipping addresses that
+// fall in trusted proxy CIDRs, and returns the first untrusted hop (the client).
+func (t *Trust) clientFromXFF(xff string) string {
+	parts := strings.Split(xff, ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		ipStr := strings.TrimSpace(parts[i])
+		ip := net.ParseIP(ipStr)
+		if ip == nil {
+			continue
+		}
+		if t.contains(ip) {
+			continue
+		}
+		return ipStr
+	}
+	return ""
+}
+
 // Middleware applies trusted forwarded headers.
 func (t *Trust) Middleware(next http.Handler) http.Handler {
 	if t == nil || len(t.Nets) == 0 {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if t.trusted(r) {
+		if t.trustedPeer(r) {
 			if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-				// Left-most is original client (common proxy convention).
-				client := strings.TrimSpace(strings.Split(xff, ",")[0])
-				if net.ParseIP(client) != nil {
+				if client := t.clientFromXFF(xff); client != "" {
 					r.RemoteAddr = net.JoinHostPort(client, "0")
 				}
 			}

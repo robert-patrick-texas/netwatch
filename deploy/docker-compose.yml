@@ -17,7 +17,7 @@ services:
       - --data-dir=/data
       - --http=0.0.0.0:19850
       - --require-auth
-      - --trusted-proxies=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+      # Set --trusted-proxies to your reverse-proxy CIDR only (not all RFC1918).
 
 volumes:
   netwatch-data:

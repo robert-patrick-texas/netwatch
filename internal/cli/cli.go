@@ -608,6 +608,7 @@ func cmdUpdate(args []string) int {
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(res)
 		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
 			return ExitFailed
 		}
 		return ExitOK

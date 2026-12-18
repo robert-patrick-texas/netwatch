@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// Create writes a gzip tar of dataDir (sqlite db, tls, config snippets; excludes live spool lock noise by including spool files as-is).
+// Create writes a gzip tar of dataDir (sqlite db, tls, config snippets).
 // Caller should stop the daemon first for a consistent snapshot.
 func Create(dataDir, outPath string) error {
 	dataDir, err := filepath.Abs(dataDir)
@@ -49,7 +49,6 @@ func Create(dataDir, outPath string) error {
 		if rel == "." {
 			return nil
 		}
-		// Skip unix sockets and ephemeral pid files.
 		if strings.HasSuffix(rel, ".sock") || strings.HasSuffix(rel, ".pid") {
 			return nil
 		}
@@ -79,6 +78,23 @@ func Create(dataDir, outPath string) error {
 	})
 }
 
+// clearForForce removes stale SQLite sidecars and spool so a restore cannot mix eras.
+func clearForForce(dataDir string) error {
+	matches, _ := filepath.Glob(filepath.Join(dataDir, "*.db-wal"))
+	matches2, _ := filepath.Glob(filepath.Join(dataDir, "*.db-shm"))
+	matches = append(matches, matches2...)
+	for _, m := range matches {
+		_ = os.Remove(m)
+	}
+	spool := filepath.Join(dataDir, "spool")
+	if err := os.RemoveAll(spool); err != nil {
+		return err
+	}
+	// Also drop the main db so an incomplete extract cannot leave a hybrid.
+	_ = os.Remove(filepath.Join(dataDir, "netwatch.db"))
+	return nil
+}
+
 // Restore extracts archive into dataDir (must be empty or --force).
 func Restore(archive, dataDir string, force bool) error {
 	dataDir, err := filepath.Abs(dataDir)
@@ -94,6 +110,11 @@ func Restore(archive, dataDir string, force bool) error {
 	}
 	if len(ents) > 0 && !force {
 		return fmt.Errorf("data-dir %s is not empty (pass --force to overwrite)", dataDir)
+	}
+	if force && len(ents) > 0 {
+		if err := clearForForce(dataDir); err != nil {
+			return err
+		}
 	}
 	f, err := os.Open(archive)
 	if err != nil {

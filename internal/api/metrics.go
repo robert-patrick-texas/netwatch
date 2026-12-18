@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"runtime"
-	"time"
 
 	"netwatch/internal/buildinfo"
 )
@@ -33,9 +32,8 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-	now := time.Now().Unix()
 	fmt.Fprintf(w, "# HELP netwatch_info Build info.\n# TYPE netwatch_info gauge\n")
-	fmt.Fprintf(w, "netwatch_info{version=%q} 1 %d\n", buildinfo.Version, now)
+	fmt.Fprintf(w, "netwatch_info{version=%q} 1\n", buildinfo.Version)
 	fmt.Fprintf(w, "# HELP netwatch_spool_size_bytes Spool file size.\n# TYPE netwatch_spool_size_bytes gauge\n")
 	fmt.Fprintf(w, "netwatch_spool_size_bytes %v\n", h["spool_size"])
 	fmt.Fprintf(w, "# HELP netwatch_spool_full Spool at capacity.\n# TYPE netwatch_spool_full gauge\n")
@@ -48,8 +46,8 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "netwatch_active_workers %v\n", h["active_workers"])
 	fmt.Fprintf(w, "# HELP netwatch_missed_work_total Scheduler missed work signals.\n# TYPE netwatch_missed_work_total counter\n")
 	fmt.Fprintf(w, "netwatch_missed_work_total %v\n", h["missed_work"])
-	fmt.Fprintf(w, "# HELP netwatch_process_resident_memory_bytes RSS estimate.\n# TYPE netwatch_process_resident_memory_bytes gauge\n")
-	fmt.Fprintf(w, "netwatch_process_resident_memory_bytes %d\n", ms.Sys)
+	fmt.Fprintf(w, "# HELP netwatch_go_sys_bytes Go MemStats.Sys.\n# TYPE netwatch_go_sys_bytes gauge\n")
+	fmt.Fprintf(w, "netwatch_go_sys_bytes %d\n", ms.Sys)
 	fmt.Fprintf(w, "# HELP go_goroutines Number of goroutines.\n# TYPE go_goroutines gauge\n")
 	fmt.Fprintf(w, "go_goroutines %d\n", runtime.NumGoroutine())
 }
