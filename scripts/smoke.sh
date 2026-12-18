@@ -179,4 +179,36 @@ if getcap "$BIN" 2>/dev/null | grep -q cap_net_raw; then
   echo "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("outcome") in ("timeout","error"), d'
 fi
 
+echo "== M3 auth + status page isolation =="
+TOK_JSON=$("$BIN" token create --name smoke-admin --role admin)
+SECRET=$(echo "$TOK_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["secret"])')
+export NETWATCH_TOKEN="$SECRET"
+VIEW_JSON=$(curl -sf -X POST "$NETWATCH_URL/api/v1/tokens" -H "Authorization: Bearer $SECRET" -H 'Content-Type: application/json' -d '{"name":"v","role":"viewer"}')
+VIEW=$(echo "$VIEW_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["secret"])')
+code=$(curl -s -o /tmp/nw-forbid.json -w "%{http_code}" -X POST "$NETWATCH_URL/api/v1/monitors" \
+  -H "Authorization: Bearer $VIEW" -H 'Content-Type: application/json' \
+  -d '{"name":"nope","type":"http","target":"http://127.0.0.1/"}')
+[[ "$code" == "403" ]] || fail "viewer write expected 403 got $code"
+
+"$BIN" status-page create --slug smoke --title "Smoke Public" --public --monitors "$HTTP_ID" >/tmp/nw-sp.json
+curl -sf "$NETWATCH_URL/api/v1/public/status/smoke" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["title"]; assert "127.0.0.1" not in json.dumps(d); print("public ok", d["monitors"][0]["name"])'
+code=$(curl -s -o /dev/null -w "%{http_code}" "$NETWATCH_URL/api/v1/public/status/does-not-exist")
+[[ "$code" == "404" ]] || fail "missing public page"
+
+echo "== M3 DNS probe =="
+"$BIN" add --name dns-local --type dns --target localhost --interval 15m >/tmp/nw-dns.txt || fail "dns add"
+DNS_ID=$("$BIN" status --json | python3 -c 'import json,sys; print([r["monitor_id"] for r in json.load(sys.stdin) if r["name"]=="dns-local"][0])')
+"$BIN" history "$DNS_ID" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d; print("dns outcome", d[0]["outcome"])'
+
+echo "== M3 import preview =="
+cat > /tmp/nw-import.yaml <<'YAML'
+version: 1
+monitors:
+  - name: imported-http
+    type: http
+    target: http://127.0.0.1:19852/
+    interval: 15m
+YAML
+"$BIN" import --preview /tmp/nw-import.yaml | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("preview"); assert d["results"][0]["action"]=="create"; print("import preview ok")'
+
 echo "SMOKE OK"

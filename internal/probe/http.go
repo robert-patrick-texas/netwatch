@@ -1,7 +1,9 @@
 package probe
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -52,7 +54,11 @@ func (p *HTTPProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.
 	if !strings.Contains(url, "://") {
 		url = "http://" + url
 	}
-	req, err := http.NewRequestWithContext(ctx, method, url, nil)
+	var bodyReader io.Reader
+	if b := spec.Params["body"]; b != "" {
+		bodyReader = bytes.NewBufferString(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, url, bodyReader)
 	if err != nil {
 		obs.Outcome = domain.OutcomeError
 		obs.Message = err.Error()
@@ -65,6 +71,12 @@ func (p *HTTPProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.
 		if i := strings.IndexByte(h, ':'); i > 0 {
 			req.Header.Set(strings.TrimSpace(h[:i]), strings.TrimSpace(h[i+1:]))
 		}
+	}
+	if a := spec.Params["authorization"]; a != "" {
+		req.Header.Set("Authorization", a)
+	}
+	if ct := spec.Params["content_type"]; ct != "" {
+		req.Header.Set("Content-Type", ct)
 	}
 	wantStatus := 200
 	if s := spec.Params["expect_status"]; s != "" {
@@ -108,8 +120,62 @@ func (p *HTTPProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.
 			return obs, nil
 		}
 	}
+	if path := spec.Params["expect_json_path"]; path != "" {
+		want := spec.Params["expect_json_value"]
+		got, ok := jsonPathString(body, path)
+		if !ok {
+			obs.OK = 0
+			obs.Outcome = domain.OutcomeFail
+			obs.Message = "json path not found: " + path
+			return obs, nil
+		}
+		if want != "" && got != want {
+			obs.OK = 0
+			obs.Outcome = domain.OutcomeFail
+			obs.Message = fmt.Sprintf("json %s=%q want %q", path, got, want)
+			return obs, nil
+		}
+	}
 	obs.Outcome = domain.OutcomeOK
 	return obs, nil
+}
+
+// jsonPathString supports dotted paths like "status" or "data.ok" on JSON objects.
+func jsonPathString(raw []byte, path string) (string, bool) {
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return "", false
+	}
+	cur := v
+	for _, part := range strings.Split(path, ".") {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return "", false
+		}
+		cur, ok = m[part]
+		if !ok {
+			return "", false
+		}
+	}
+	switch t := cur.(type) {
+	case string:
+		return t, true
+	case float64:
+		if t == float64(int64(t)) {
+			return strconv.FormatInt(int64(t), 10), true
+		}
+		return strconv.FormatFloat(t, 'f', -1, 64), true
+	case bool:
+		return strconv.FormatBool(t), true
+	case nil:
+		return "null", true
+	default:
+		b, err := json.Marshal(t)
+		if err != nil {
+			return "", false
+		}
+		return string(b), true
+	}
 }
 
 func isTimeout(err error) bool {

@@ -2,24 +2,36 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"strings"
 	"time"
 
 	"netwatch/internal/app"
+	"netwatch/internal/auth"
+	"netwatch/internal/config"
 	"netwatch/internal/domain"
+	"netwatch/internal/notify"
 	"netwatch/internal/web"
 )
 
 // Server is the versioned REST + static UI surface.
 type Server struct {
-	Svc *app.Service
-	Mux *http.ServeMux
+	Svc     *app.Service
+	Auth    *auth.Auther
+	Notifiers *notify.Registry
+	Mux     *http.ServeMux
 }
 
 func New(svc *app.Service) *Server {
 	s := &Server{Svc: svc, Mux: http.NewServeMux()}
+	s.Auth = svc.Auther()
+	s.Notifiers = notify.NewRegistry(
+		notify.NewWebhook(), notify.NewNtfy(), notify.NewSMTP(),
+		notify.NewSlack(), notify.NewDiscord(), notify.NewTelegram(),
+	)
 	s.routes()
 	return s
 }
@@ -27,13 +39,30 @@ func New(svc *app.Service) *Server {
 func (s *Server) routes() {
 	s.Mux.HandleFunc("/api/v1/health", s.handleHealth)
 	s.Mux.HandleFunc("/api/v1/status", s.handleStatus)
+	s.Mux.HandleFunc("/api/v1/events", s.handleSSE)
 	s.Mux.HandleFunc("/api/v1/monitors", s.handleMonitors)
 	s.Mux.HandleFunc("/api/v1/monitors/", s.handleMonitorSub)
 	s.Mux.HandleFunc("/api/v1/groups", s.handleGroups)
+	s.Mux.HandleFunc("/api/v1/tokens", s.handleTokens)
+	s.Mux.HandleFunc("/api/v1/tokens/", s.handleTokenSub)
+	s.Mux.HandleFunc("/api/v1/notify/channels", s.handleNotifyChannels)
+	s.Mux.HandleFunc("/api/v1/status-pages", s.handleStatusPages)
+	s.Mux.HandleFunc("/api/v1/status-pages/", s.handleStatusPageSub)
+	s.Mux.HandleFunc("/api/v1/public/status/", s.handlePublicStatus)
+	s.Mux.HandleFunc("/api/v1/import", s.handleImport)
+	s.Mux.HandleFunc("/status/", s.handlePublicStatusHTML)
 	static, err := fs.Sub(web.Assets, "static")
 	if err == nil {
 		s.Mux.Handle("/", http.FileServer(http.FS(static)))
 	}
+}
+
+func (s *Server) Handler() http.Handler {
+	h := http.Handler(s.Mux)
+	if s.Auth != nil {
+		h = s.Auth.Middleware(h)
+	}
+	return h
 }
 
 func sameOriginWrite(r *http.Request) bool {
@@ -62,6 +91,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	if role := auth.RoleFrom(r.Context()); role != "" && !role.CanRead() {
+		http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
+		return
+	}
 	rows, err := s.Svc.ListStatus(r.Context())
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
@@ -70,16 +103,62 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, rows)
 }
 
+func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
+	if role := auth.RoleFrom(r.Context()); role != "" && !role.CanRead() {
+		http.Error(w, `{"error":"forbidden"}`, 403)
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "stream unsupported", 500)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	send := func(event string, v any) {
+		b, _ := json.Marshal(v)
+		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b)
+		flusher.Flush()
+	}
+	rows, err := s.Svc.ListStatus(r.Context())
+	if err != nil {
+		send("error", map[string]string{"error": err.Error()})
+		return
+	}
+	send("snapshot", map[string]any{"at": time.Now().UTC(), "rows": rows})
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	staleAfter := 10 * time.Second
+	last := time.Now()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+			if time.Since(last) > staleAfter {
+				send("stale", map[string]any{"since": last.UTC()})
+			}
+			rows, err := s.Svc.ListStatus(r.Context())
+			if err != nil {
+				send("error", map[string]string{"error": err.Error()})
+				continue
+			}
+			last = time.Now()
+			send("update", map[string]any{"at": last.UTC(), "rows": rows})
+		}
+	}
+}
+
 func (s *Server) handleMonitors(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		rows, err := s.Svc.ListStatus(r.Context())
-		if err != nil {
-			writeJSON(w, 500, map[string]string{"error": err.Error()})
+		s.handleStatus(w, r)
+	case http.MethodPost:
+		if role := auth.RoleFrom(r.Context()); role != "" && !role.CanWrite() {
+			http.Error(w, `{"error":"forbidden"}`, 403)
 			return
 		}
-		writeJSON(w, 200, rows)
-	case http.MethodPost:
 		if !sameOriginWrite(r) {
 			writeJSON(w, 403, map[string]string{"error": "cross-site writes refused"})
 			return
@@ -94,6 +173,8 @@ func (s *Server) handleMonitors(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
+		// Redact secrets in response params
+		m.Params = domain.RedactSecrets(m.Params)
 		writeJSON(w, 201, m)
 	default:
 		w.WriteHeader(405)
@@ -109,6 +190,10 @@ func (s *Server) handleMonitorSub(w http.ResponseWriter, r *http.Request) {
 	}
 	id := domain.MonitorID(parts[0])
 	if len(parts) == 1 && r.Method == http.MethodGet {
+		if role := auth.RoleFrom(r.Context()); role != "" && !role.CanRead() {
+			http.Error(w, `{"error":"forbidden"}`, 403)
+			return
+		}
 		obs, err := s.Svc.History(r.Context(), id, 50)
 		if err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
@@ -121,15 +206,22 @@ func (s *Server) handleMonitorSub(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(404)
 		return
 	}
-	// Read endpoints (availability / buckets) allow GET.
-	if parts[1] == "availability" || parts[1] == "buckets" {
+	if parts[1] == "availability" || parts[1] == "buckets" || parts[1] == "incidents" {
 		if r.Method != http.MethodGet {
 			w.WriteHeader(405)
+			return
+		}
+		if role := auth.RoleFrom(r.Context()); role != "" && !role.CanRead() {
+			http.Error(w, `{"error":"forbidden"}`, 403)
 			return
 		}
 	} else {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(405)
+			return
+		}
+		if role := auth.RoleFrom(r.Context()); role != "" && !role.CanWrite() {
+			http.Error(w, `{"error":"forbidden"}`, 403)
 			return
 		}
 		if !sameOriginWrite(r) {
@@ -139,11 +231,9 @@ func (s *Server) handleMonitorSub(w http.ResponseWriter, r *http.Request) {
 	}
 	switch parts[1] {
 	case "pause":
-		err := s.Svc.Pause(r.Context(), id)
-		writeErr(w, err)
+		writeErr(w, s.Svc.Pause(r.Context(), id))
 	case "resume":
-		err := s.Svc.Resume(r.Context(), id)
-		writeErr(w, err)
+		writeErr(w, s.Svc.Resume(r.Context(), id))
 	case "check":
 		obs, err := s.Svc.CheckNow(r.Context(), id)
 		if err != nil {
@@ -187,6 +277,13 @@ func (s *Server) handleMonitorSub(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 200, buckets)
+	case "incidents":
+		incs, err := s.Svc.ListIncidents(r.Context(), id, 50)
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, incs)
 	default:
 		w.WriteHeader(404)
 	}
@@ -222,12 +319,20 @@ func writeErr(w http.ResponseWriter, err error) {
 
 func (s *Server) handleGroups(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
+		if role := auth.RoleFrom(r.Context()); role != "" && !role.CanRead() {
+			http.Error(w, `{"error":"forbidden"}`, 403)
+			return
+		}
 		groups, err := s.Svc.Store.ListGroups(r.Context())
 		if err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
 		writeJSON(w, 200, groups)
+		return
+	}
+	if role := auth.RoleFrom(r.Context()); role != "" && !role.CanWrite() {
+		http.Error(w, `{"error":"forbidden"}`, 403)
 		return
 	}
 	if !sameOriginWrite(r) {
@@ -260,4 +365,234 @@ func (s *Server) handleGroups(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 201, g)
 }
 
-func (s *Server) Handler() http.Handler { return s.Mux }
+func (s *Server) handleTokens(w http.ResponseWriter, r *http.Request) {
+	if role := auth.RoleFrom(r.Context()); !role.CanAdmin() {
+		http.Error(w, `{"error":"forbidden"}`, 403)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		tokens, err := s.Svc.ListTokens(r.Context())
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, tokens)
+	case http.MethodPost:
+		if !sameOriginWrite(r) {
+			writeJSON(w, 403, map[string]string{"error": "cross-site writes refused"})
+			return
+		}
+		var body struct {
+			Name string      `json:"name"`
+			Role domain.Role `json:"role"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		if body.Role == "" {
+			body.Role = domain.RoleOperator
+		}
+		tok, secret, err := s.Svc.CreateToken(r.Context(), body.Name, body.Role)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 201, map[string]any{"token": tok, "secret": secret})
+	default:
+		w.WriteHeader(405)
+	}
+}
+
+func (s *Server) handleTokenSub(w http.ResponseWriter, r *http.Request) {
+	if role := auth.RoleFrom(r.Context()); !role.CanAdmin() {
+		http.Error(w, `{"error":"forbidden"}`, 403)
+		return
+	}
+	id := strings.TrimPrefix(r.URL.Path, "/api/v1/tokens/")
+	id = strings.TrimSuffix(id, "/revoke")
+	if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/revoke") {
+		w.WriteHeader(404)
+		return
+	}
+	if !sameOriginWrite(r) {
+		writeJSON(w, 403, map[string]string{"error": "cross-site writes refused"})
+		return
+	}
+	writeErr(w, s.Svc.RevokeToken(r.Context(), id))
+}
+
+func (s *Server) handleNotifyChannels(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		if role := auth.RoleFrom(r.Context()); role != "" && !role.CanRead() {
+			http.Error(w, `{"error":"forbidden"}`, 403)
+			return
+		}
+		chs, err := s.Svc.ListNotifyChannels(r.Context())
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, chs)
+	case http.MethodPost:
+		if role := auth.RoleFrom(r.Context()); !role.CanAdmin() {
+			http.Error(w, `{"error":"forbidden"}`, 403)
+			return
+		}
+		if !sameOriginWrite(r) {
+			writeJSON(w, 403, map[string]string{"error": "cross-site writes refused"})
+			return
+		}
+		var ch domain.NotifyChannel
+		if err := json.NewDecoder(r.Body).Decode(&ch); err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		ch.Enabled = true
+		out, err := s.Svc.UpsertNotifyChannel(r.Context(), ch)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 201, out)
+	default:
+		w.WriteHeader(405)
+	}
+}
+
+func (s *Server) handleStatusPages(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		if role := auth.RoleFrom(r.Context()); role != "" && !role.CanRead() {
+			http.Error(w, `{"error":"forbidden"}`, 403)
+			return
+		}
+		pages, err := s.Svc.ListStatusPages(r.Context())
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, pages)
+	case http.MethodPost:
+		if role := auth.RoleFrom(r.Context()); !role.CanAdmin() {
+			http.Error(w, `{"error":"forbidden"}`, 403)
+			return
+		}
+		if !sameOriginWrite(r) {
+			writeJSON(w, 403, map[string]string{"error": "cross-site writes refused"})
+			return
+		}
+		var sp domain.StatusPage
+		if err := json.NewDecoder(r.Body).Decode(&sp); err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		out, err := s.Svc.UpsertStatusPage(r.Context(), sp)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 201, out)
+	default:
+		w.WriteHeader(405)
+	}
+}
+
+func (s *Server) handleStatusPageSub(w http.ResponseWriter, r *http.Request) {
+	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/status-pages/"), "/")
+	if id == "" {
+		w.WriteHeader(404)
+		return
+	}
+	if r.Method == http.MethodDelete {
+		if role := auth.RoleFrom(r.Context()); !role.CanAdmin() {
+			http.Error(w, `{"error":"forbidden"}`, 403)
+			return
+		}
+		writeErr(w, s.Svc.DeleteStatusPage(r.Context(), id))
+		return
+	}
+	w.WriteHeader(405)
+}
+
+func (s *Server) handlePublicStatus(w http.ResponseWriter, r *http.Request) {
+	slug := strings.TrimPrefix(r.URL.Path, "/api/v1/public/status/")
+	slug = strings.Trim(slug, "/")
+	page, err := s.Svc.PublicStatusPage(r.Context(), slug)
+	if err != nil {
+		writeJSON(w, 404, map[string]string{"error": "not found"})
+		return
+	}
+	writeJSON(w, 200, page)
+}
+
+func (s *Server) handlePublicStatusHTML(w http.ResponseWriter, r *http.Request) {
+	slug := strings.Trim(strings.TrimPrefix(r.URL.Path, "/status/"), "/")
+	page, err := s.Svc.PublicStatusPage(r.Context(), slug)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	fmt.Fprintf(w, `<!DOCTYPE html><html><head><meta charset="utf-8"><title>%s</title>
+<style>body{font-family:system-ui;background:#0b1220;color:#e8eefc;margin:2rem}
+h1{font-size:1.6rem} .m{padding:.5rem 0;border-bottom:1px solid #243047}
+.ok{color:#3dd68c}.down{color:#ff6b6b}.deg{color:#ffd166}</style></head><body>
+<h1>%s</h1>`, page.Title, page.Title)
+	if page.Branding != "" {
+		fmt.Fprintf(w, `<p>%s</p>`, page.Branding)
+	}
+	if page.IncidentNote != "" {
+		fmt.Fprintf(w, `<p><em>%s</em></p>`, page.IncidentNote)
+	}
+	for _, m := range page.Monitors {
+		cls := "ok"
+		if m.State == domain.StateDown {
+			cls = "down"
+		} else if m.State == domain.StateDegraded {
+			cls = "deg"
+		}
+		fmt.Fprintf(w, `<div class="m"><span class="%s">●</span> %s — %s</div>`, cls, m.Name, m.State)
+	}
+	fmt.Fprint(w, `</body></html>`)
+}
+
+func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(405)
+		return
+	}
+	if role := auth.RoleFrom(r.Context()); !role.CanAdmin() {
+		http.Error(w, `{"error":"forbidden"}`, 403)
+		return
+	}
+	if !sameOriginWrite(r) {
+		writeJSON(w, 403, map[string]string{"error": "cross-site writes refused"})
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+	if err != nil {
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	doc, err := config.ParseImport(raw)
+	if err != nil {
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	if r.URL.Query().Get("preview") == "1" {
+		doc.Preview = true
+	}
+	results, err := s.Svc.ImportConfig(r.Context(), doc)
+	if err != nil {
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"preview": doc.Preview,
+		"doc":     config.RedactDoc(doc),
+		"results": results,
+	})
+}

@@ -92,4 +92,34 @@ document.getElementById("add").addEventListener("submit", async (ev) => {
 });
 
 refresh();
-setInterval(refresh, 5000);
+
+// Prefer SSE with snapshot recovery; fall back to polling.
+(function connectSSE() {
+  try {
+    const es = new EventSource("/api/v1/events");
+    let stale = false;
+    es.addEventListener("snapshot", (ev) => {
+      stale = false;
+      const data = JSON.parse(ev.data);
+      metaEl.textContent = `live · snapshot ${data.at || ""}`;
+      render(data.rows || []);
+    });
+    es.addEventListener("update", (ev) => {
+      stale = false;
+      const data = JSON.parse(ev.data);
+      metaEl.textContent = `live · ${data.at || new Date().toISOString()}${stale ? " · recovering" : ""}`;
+      render(data.rows || []);
+    });
+    es.addEventListener("stale", () => {
+      stale = true;
+      metaEl.textContent = "stream stale — reconnecting…";
+    });
+    es.onerror = () => {
+      es.close();
+      metaEl.textContent = "SSE disconnected — polling";
+      setInterval(refresh, 5000);
+    };
+  } catch (_) {
+    setInterval(refresh, 5000);
+  }
+})();

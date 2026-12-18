@@ -128,9 +128,12 @@ func (s *Scheduler) persist(parent context.Context, m domain.Monitor, obs domain
 		return
 	}
 	if !obs.CollectorSelf {
-		st, _ := s.Store.GetAlertState(writeCtx, m.ID)
-		st = domain.ApplyObservation(st, obs, m.FailThreshold, m.RecoverThreshold)
+		prev, _ := s.Store.GetAlertState(writeCtx, m.ID)
+		st := domain.ApplyObservation(prev, obs, m.FailThreshold, m.RecoverThreshold)
 		_ = s.Store.PutAlertState(writeCtx, st)
+		if s.OnStateChange != nil && prev.State != st.State {
+			s.OnStateChange(writeCtx, m, prev.State, st.State, obs.Message)
+		}
 	}
 	// Roll up into 1m bucket when store supports it.
 	if ru, ok := s.Store.(interface {

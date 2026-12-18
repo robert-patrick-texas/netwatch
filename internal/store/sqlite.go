@@ -70,6 +70,28 @@ CREATE TABLE IF NOT EXISTS latency_buckets (
   PRIMARY KEY (monitor_id, kind, start_at)
 );
 CREATE INDEX IF NOT EXISTS idx_buckets_kind_start ON latency_buckets(kind, start_at);
+CREATE TABLE IF NOT EXISTS api_tokens (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, hash TEXT NOT NULL UNIQUE,
+  created_at TEXT, revoked_at TEXT, last_used_at TEXT
+);
+CREATE TABLE IF NOT EXISTS incidents (
+  id TEXT PRIMARY KEY, monitor_id TEXT NOT NULL, opened_at TEXT, resolved_at TEXT,
+  state TEXT, message TEXT, dedup_key TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_incidents_open ON incidents(monitor_id, resolved_at);
+CREATE TABLE IF NOT EXISTS notify_channels (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL, params TEXT,
+  enabled INTEGER, created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS notify_outbox (
+  id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, incident_id TEXT, payload TEXT,
+  attempts INTEGER, next_attempt TEXT, last_error TEXT, delivered_at TEXT, created_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_outbox_due ON notify_outbox(delivered_at, next_attempt);
+CREATE TABLE IF NOT EXISTS status_pages (
+  id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, title TEXT NOT NULL, public INTEGER,
+  branding TEXT, incident_note TEXT, monitor_ids TEXT, created_at TEXT, updated_at TEXT
+);
 `)
 	if err != nil {
 		return err

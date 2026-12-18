@@ -16,9 +16,12 @@ import (
 
 // Service is the shared application API for CLI, TUI, and HTTP.
 type Service struct {
-	Store     store.Store
-	Spool     *spool.Spool
-	Scheduler *schedule.Scheduler
+	Store       store.Store
+	Spool       *spool.Spool
+	Scheduler   *schedule.Scheduler
+	RequireAuth bool // force Bearer tokens even on loopback HTTP
+	// OnStateChange is invoked after alert state updates (incidents/notify). Optional.
+	OnStateChange func(ctx context.Context, m domain.Monitor, prev, next domain.CheckState, msg string)
 }
 
 // AddMonitorRequest creates host+endpoint+monitor in one shot.
@@ -88,7 +91,7 @@ func (s *Service) AddMonitor(ctx context.Context, req AddMonitorRequest) (domain
 		return domain.Monitor{}, fmt.Errorf("name, type, and target are required")
 	}
 	switch req.Type {
-	case domain.CheckHTTP, domain.CheckICMP, domain.CheckTCP:
+	case domain.CheckHTTP, domain.CheckICMP, domain.CheckTCP, domain.CheckTLS, domain.CheckDNS, domain.CheckSSH:
 	default:
 		return domain.Monitor{}, fmt.Errorf("unsupported check type %q", req.Type)
 	}
@@ -311,9 +314,9 @@ func (s *Service) RunRetention(ctx context.Context) error {
 		return err
 	}
 	// Compact completed 15m windows that have 1m children and no 15m bucket yet.
-	// Data-driven (survives multi-day downtime); skips already-compacted windows
-	// so hourly cost is proportional to new completed slots, not the full 30d span.
+	// Grace: only compact windows that ended ≥2m ago so late writes can land in 1m first.
 	curStart, _ := rollup.Align15m(now)
+	graceCutoff := now.Add(-2 * time.Minute)
 	from := now.Add(-domain.Bucket1mRetain)
 	for _, m := range mons {
 		ones, err := p.ListBuckets(ctx, m.ID, domain.Bucket1m, from, curStart)
@@ -330,9 +333,12 @@ func (s *Service) RunRetention(ctx context.Context) error {
 		}
 		seen := map[int64]struct{}{}
 		for _, b := range ones {
-			start, _ := rollup.Align15m(b.Start)
+			start, end := rollup.Align15m(b.Start)
 			if !start.Before(curStart) {
 				continue // leave the in-progress 15m window alone
+			}
+			if !end.Before(graceCutoff) {
+				continue // grace period for late 1m writes
 			}
 			key := start.Unix()
 			if _, ok := seen[key]; ok {

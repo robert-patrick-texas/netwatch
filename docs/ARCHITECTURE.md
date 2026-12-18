@@ -129,7 +129,7 @@ type Service interface {
 | **M0** | This document + contracts + shared types |
 | **M1** | Daemon + CLI add HTTP/ICMP + SQLite history + web + TUI + pause/resume/restart + group interval + bounded scheduler + minimal spool |
 | **M2** | Spread, SLA math, retention, spool limits, crash recovery, Postgres parity ✅ |
-| **M3** | Full probe/notify matrix, auth, dashboards, status pages, parity matrix |
+| **M3** | Probe/notify matrices, auth, status pages, SSE, import, parity matrix ✅ |
 | **M4** | Packaging, TLS modes, backup/restore, benchmarks, hardening |
 
 ## Open decisions (assumptions locked for M1)

@@ -41,6 +41,9 @@ type Scheduler struct {
 	lastSlot map[domain.MonitorID]int64
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
+
+	// OnStateChange notifies when alert state transitions (incidents / notify).
+	OnStateChange func(ctx context.Context, m domain.Monitor, prev, next domain.CheckState, msg string)
 }
 
 func New(st store.Store, sp *spool.Spool, probes *probe.Registry, clk clock.Clock, workers int, log *slog.Logger) *Scheduler {

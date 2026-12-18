@@ -4,52 +4,35 @@ Single-binary Linux network availability monitor: daemon, CLI, SSH TUI, and embe
 
 **Provisional name:** `netwatch` (rename via `Makefile` `BINARY` + `internal/buildinfo.Name`).  
 **License:** Apache-2.0 (provisional).  
-**Status:** M2 trustworthy collection — see `docs/STATUS.md`.
+**Status:** M3 operations — see `docs/STATUS.md` and `docs/PARITY.md`.
 
-## Quick start (< 5 minutes)
+## Quick start
 
 ```bash
-# Go 1.26+ (toolchain auto-downloads if needed)
 make build
 ./bin/netwatch daemon --data-dir ./data --http 127.0.0.1:19850
+# also listens on ./data/netwatch.sock (same-UID peer = admin)
 
-# another terminal
 export NETWATCH_URL=http://127.0.0.1:19850
 ./bin/netwatch add --name local-web --type http --target http://127.0.0.1:19850/api/v1/health
 ./bin/netwatch status
-./bin/netwatch avail <monitor-id> --window 24h
-./bin/netwatch buckets <monitor-id> --kind 1m
-./bin/netwatch tui          # full-screen over SSH
-# open http://127.0.0.1:19850/
+./bin/netwatch token create --name admin --role admin   # after first token, HTTP needs auth
+export NETWATCH_TOKEN=nw_…
 ```
 
-ICMP checks need `CAP_NET_RAW` or a permissive `net.ipv4.ping_group_range`. Without it, ICMP monitors record a collector-side error (distinct from target down).
-
-Optional Postgres:
-
-```bash
-./bin/netwatch daemon --data-dir ./data --http 127.0.0.1:19850 \
-  --pg-dsn 'postgres://netwatch:netwatch@127.0.0.1:5432/netwatch?sslmode=disable'
-```
-
-## What M2 proves
-
-- Spread probes (`--spread-n`), RFC 3550 jitter, degraded on partial loss
-- Time-weighted availability / SLA tiers (never round up); stale marking
-- 1m / 15m latency rollups with histogram percentiles; retention purge
-- Spool capacity, CRC frames, contiguous checkpoint, torn-tail recovery, kill -9 replay
-- SQLite + PostgreSQL behind the same store contracts
+Probe types: `http`, `icmp`, `tcp`, `tls`, `dns`, `ssh`.  
+Public status pages: `status-page create --slug ops --title Ops --public --monitors <id>` → `/status/ops`.
 
 ## Build
 
 ```bash
-make build          # bin/netwatch
-make static         # CGO_ENABLED=0; check ldd
-make test && make vet
-make race           # when race detector available
-./scripts/smoke.sh  # end-to-end acceptance
+make build && make test && make vet
+./scripts/smoke.sh
 ```
 
-## Layout
+## Docs
 
-See `docs/ARCHITECTURE.md` for packages, contracts, and threat boundaries.
+- `docs/ARCHITECTURE.md` — packages and boundaries  
+- `docs/MEASUREMENT.md` — SLA / rollups  
+- `docs/PARITY.md` — CLI / API / web / TUI matrix  
+- `docs/STATUS.md` — milestone gate record  

@@ -1,0 +1,100 @@
+package config
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"netwatch/internal/domain"
+	"gopkg.in/yaml.v3"
+)
+
+// ImportDoc is a versioned bulk import document.
+type ImportDoc struct {
+	Version  int            `json:"version" yaml:"version"`
+	Preview  bool           `json:"preview,omitempty" yaml:"preview,omitempty"`
+	Monitors []ImportMonitor `json:"monitors,omitempty" yaml:"monitors,omitempty"`
+	Groups   []ImportGroup  `json:"groups,omitempty" yaml:"groups,omitempty"`
+}
+
+// ImportMonitor is one monitor row (matched by name+target+type).
+type ImportMonitor struct {
+	Name     string            `json:"name" yaml:"name"`
+	Type     domain.CheckType  `json:"type" yaml:"type"`
+	Target   string            `json:"target" yaml:"target"`
+	Interval string            `json:"interval,omitempty" yaml:"interval,omitempty"`
+	SpreadN  int               `json:"spread_n,omitempty" yaml:"spread_n,omitempty"`
+	Params   map[string]string `json:"params,omitempty" yaml:"params,omitempty"`
+	Group    string            `json:"group,omitempty" yaml:"group,omitempty"`
+	Delete   bool              `json:"delete,omitempty" yaml:"delete,omitempty"`
+}
+
+// ImportGroup is a group row matched by name.
+type ImportGroup struct {
+	Name     string `json:"name" yaml:"name"`
+	Parent   string `json:"parent,omitempty" yaml:"parent,omitempty"`
+	Interval string `json:"interval,omitempty" yaml:"interval,omitempty"`
+	Delete   bool   `json:"delete,omitempty" yaml:"delete,omitempty"`
+}
+
+// RowResult is per-row feedback.
+type RowResult struct {
+	Kind    string `json:"kind"` // monitor|group
+	Key     string `json:"key"`
+	Action  string `json:"action"` // create|update|delete|skip|error
+	Message string `json:"message,omitempty"`
+}
+
+// ParseImport accepts JSON or YAML.
+func ParseImport(raw []byte) (ImportDoc, error) {
+	var doc ImportDoc
+	trim := strings.TrimSpace(string(raw))
+	if strings.HasPrefix(trim, "{") || strings.HasPrefix(trim, "[") {
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return doc, err
+		}
+	} else {
+		if err := yaml.Unmarshal(raw, &doc); err != nil {
+			return doc, err
+		}
+	}
+	if doc.Version == 0 {
+		doc.Version = 1
+	}
+	if doc.Version != 1 {
+		return doc, fmt.Errorf("unsupported import version %d", doc.Version)
+	}
+	return doc, nil
+}
+
+// MatchKey for monitors.
+func MonitorKey(name string, typ domain.CheckType, target string) string {
+	return name + "|" + string(typ) + "|" + target
+}
+
+// ParseInterval parses allowed interval strings.
+func ParseInterval(s string) (time.Duration, error) {
+	if s == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, err
+	}
+	if !domain.ValidInterval(d) {
+		return 0, fmt.Errorf("invalid interval %s", s)
+	}
+	return d, nil
+}
+
+// RedactDoc returns a copy with secret params redacted (for preview responses).
+func RedactDoc(doc ImportDoc) ImportDoc {
+	out := doc
+	out.Monitors = make([]ImportMonitor, len(doc.Monitors))
+	copy(out.Monitors, doc.Monitors)
+	for i := range out.Monitors {
+		out.Monitors[i].Params = domain.RedactSecrets(out.Monitors[i].Params)
+	}
+	return out
+}

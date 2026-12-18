@@ -15,8 +15,11 @@ import (
 
 	"netwatch/internal/api"
 	"netwatch/internal/app"
+	"netwatch/internal/auth"
 	"netwatch/internal/buildinfo"
 	"netwatch/internal/clock"
+	"netwatch/internal/domain"
+	"netwatch/internal/notify"
 	"netwatch/internal/probe"
 	"netwatch/internal/schedule"
 	"netwatch/internal/spool"
@@ -28,10 +31,12 @@ func Run(args []string) int {
 	fs := flag.NewFlagSet("daemon", flag.ContinueOnError)
 	dataDir := fs.String("data-dir", defaultDataDir(), "state directory")
 	httpAddr := fs.String("http", buildinfo.DefaultHTTPAddr, "HTTP listen address")
+	sockPath := fs.String("sock", "", "Unix socket path (default: <data-dir>/netwatch.sock)")
 	workers := fs.Int("workers", 64, "max concurrent probes")
 	pgDSN := fs.String("pg-dsn", "", "PostgreSQL DSN (empty = SQLite under data-dir)")
 	spoolDirFlag := fs.String("spool-dir", "", "spool directory (default: <data-dir>/spool)")
 	spoolCap := fs.Int64("spool-capacity", 4<<30, "spool capacity in bytes (default 4GiB)")
+	requireAuth := fs.Bool("require-auth", false, "require API tokens even on loopback HTTP")
 	fs.SetOutput(os.Stderr)
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -41,6 +46,11 @@ func Run(args []string) int {
 	if err := os.MkdirAll(*dataDir, 0o750); err != nil {
 		log.Error("data dir", "err", err)
 		return 1
+	}
+
+	if !auth.IsLoopbackAddr(*httpAddr) && !*requireAuth {
+		log.Warn("non-loopback HTTP bind without --require-auth; remote clients are unauthenticated until tokens exist",
+			"http", *httpAddr)
 	}
 
 	var st store.Store
@@ -87,10 +97,12 @@ func Run(args []string) int {
 	}
 	defer sp.Close()
 
-	// Replay uncommitted tail.
-	if pending, err := sp.Replay(context.Background()); err != nil {
-		log.Warn("spool replay", "err", err)
-	} else {
+	replayPending := func() {
+		pending, err := sp.Replay(context.Background())
+		if err != nil {
+			log.Warn("spool replay", "err", err)
+			return
+		}
 		for _, obs := range pending {
 			if err := st.ApplyObservation(context.Background(), obs); err != nil {
 				log.Warn("replay apply", "err", err, "id", obs.ID)
@@ -102,24 +114,48 @@ func Run(args []string) int {
 			log.Info("replayed observations", "count", len(pending))
 		}
 	}
+	replayPending()
 
-	reg := probe.NewRegistry(probe.NewHTTPProbe(), probe.NewICMPProbe(), probe.NewTCPProbe())
+	reg := probe.NewRegistry(
+		probe.NewHTTPProbe(), probe.NewICMPProbe(), probe.NewTCPProbe(),
+		probe.NewTLSProbe(), probe.NewDNSProbe(), probe.NewSSHProbe(),
+	)
 	sched := schedule.New(st, sp, reg, clock.NewReal(), *workers, log)
-	svc := &app.Service{Store: st, Spool: sp, Scheduler: sched}
+	svc := &app.Service{Store: st, Spool: sp, Scheduler: sched, RequireAuth: *requireAuth}
+	sched.OnStateChange = func(ctx context.Context, m domain.Monitor, prev, next domain.CheckState, msg string) {
+		_ = svc.HandleStateChange(ctx, m, prev, next, msg)
+	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	sched.Start(ctx)
 
-	// Retention + compact + spool reclaim every hour.
+	notifyReg := notify.NewRegistry(
+		notify.NewWebhook(), notify.NewNtfy(), notify.NewSMTP(),
+		notify.NewSlack(), notify.NewDiscord(), notify.NewTelegram(),
+	)
+
+	// Background: retention, maintenance expiry, notify outbox, spool retry.
 	go func() {
-		t := time.NewTicker(time.Hour)
+		t := time.NewTicker(time.Minute)
 		defer t.Stop()
+		hour := time.NewTicker(time.Hour)
+		defer hour.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-t.C:
+				if ids, err := svc.ExpireMaintenance(context.Background()); err != nil {
+					log.Warn("maint expiry", "err", err)
+				} else if len(ids) > 0 {
+					log.Info("cleared expired maintenance", "count", len(ids))
+				}
+				if err := svc.DrainOutbox(context.Background(), notifyReg); err != nil {
+					log.Warn("notify drain", "err", err)
+				}
+				replayPending() // stuck spool checkpoint retry
+			case <-hour.C:
 				if err := svc.RunRetention(context.Background()); err != nil {
 					log.Warn("retention", "err", err)
 				}
@@ -128,18 +164,42 @@ func Run(args []string) int {
 	}()
 
 	srv := api.New(svc)
-	httpSrv := &http.Server{Addr: *httpAddr, Handler: srv.Handler()}
+	handler := srv.Handler()
+
+	httpSrv := &http.Server{Addr: *httpAddr, Handler: handler}
 	ln, err := net.Listen("tcp", *httpAddr)
 	if err != nil {
 		log.Error("listen", "err", err)
 		return 1
 	}
-	log.Info("daemon listening", "http", ln.Addr().String(), "data", *dataDir, "spool", spoolDir, "version", buildinfo.Version)
 
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- httpSrv.Serve(ln)
-	}()
+	sock := *sockPath
+	if sock == "" {
+		sock = filepath.Join(*dataDir, "netwatch.sock")
+	}
+	_ = os.Remove(sock)
+	uln, err := net.Listen("unix", sock)
+	if err != nil {
+		log.Error("unix listen", "err", err)
+		return 1
+	}
+	_ = os.Chmod(sock, 0o660)
+	unixSrv := &http.Server{
+		Handler: handler,
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			if auth.SameUser(c) {
+				return auth.WithPeerCred(ctx)
+			}
+			return ctx
+		},
+	}
+
+	log.Info("daemon listening",
+		"http", ln.Addr().String(), "sock", sock, "data", *dataDir, "spool", spoolDir, "version", buildinfo.Version)
+
+	errCh := make(chan error, 2)
+	go func() { errCh <- httpSrv.Serve(ln) }()
+	go func() { errCh <- unixSrv.Serve(uln) }()
 
 	select {
 	case <-ctx.Done():
@@ -147,12 +207,14 @@ func Run(args []string) int {
 		shutdownCtx, c := context.WithTimeout(context.Background(), 5*time.Second)
 		defer c()
 		_ = httpSrv.Shutdown(shutdownCtx)
+		_ = unixSrv.Shutdown(shutdownCtx)
 		sched.Stop()
 		_ = sp.Sync()
+		_ = os.Remove(sock)
 		return 0
 	case err := <-errCh:
 		if err != nil && err != http.ErrServerClosed {
-			log.Error("http", "err", err)
+			log.Error("serve", "err", err)
 			return 1
 		}
 		return 0

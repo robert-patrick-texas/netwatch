@@ -3,50 +3,40 @@
 | Field | Value |
 |---|---|
 | Requirements | README + docs/ARCHITECTURE.md (full product table → M4) |
-| Current milestone | **M2 — Trustworthy collection** (complete after review fixes) |
-| Implementation | M1 + spread probes, RFC3550 jitter, time-weighted SLA, 1m/15m rollups + retention, capacity spool (CRC/seq/contiguous checkpoint/reclaim), Postgres store parity |
-| Tests | `go test ./...` + race (SQLite+PG contracts); `./scripts/smoke.sh` (spread/buckets/avail + kill -9; with/without `cap_net_raw`) |
-| Independent review | `453c92a`: **PASS WITH NOTES** (after FAIL on `281e627` + must-fixes) |
-| Deferred | Auth/roles, Unix socket peer cred, full probe/notify matrix, packaging release (M3–M4) |
+| Current milestone | **M3 — Operations** |
+| Implementation | M2 + auth/roles/tokens, Unix socket peer-cred admin, TLS/DNS/SSH probes, HTTP keyword/JSON-path, notify matrix + outbox, incidents, status pages (public isolation), SSE streams, config import, maintenance expiry, compact grace, spool retry |
+| Tests | `go test ./...` (auth, public isolation, maint expiry, probes); smoke + M3 checks |
+| Independent review | Pending after M3 commit |
+| Deferred | Full SNMP/DoH/DoT/authenticated SSH, packaging/TLS modes/backup (M4), rich dashboard themes |
 
-## M2 acceptance checklist
+## M3 acceptance checklist
 
-- [x] Spread polling (N probes / window); partial window `never_attempted`; degraded on partial loss
-- [x] RFC 3550 interarrival jitter in nanoseconds on successful RTTs
-- [x] Time-weighted availability; paused/maint excluded; degraded=up; SLA tiers never round up
-- [x] MarkStale on status (2× interval)
-- [x] 1m / 15m latency buckets with mergeable log2 hist → P50/P90/P95; retention purge; Compact15m overwrite-idempotent
-- [x] Spool capacity (default 4 GiB), CRC frames, contiguous checkpoint, torn-tail / zero-tail truncate, reclaim, nextSeq ≥ checkpoint
-- [x] Postgres adapter + shared store contract tests (`NETWATCH_TEST_PG`)
-- [x] Daemon `--pg-dsn`, `--spool-dir`, `--spool-capacity`; CLI `--spread-n`, `avail`, `buckets`
-- [x] Smoke: spread check, buckets, avail, kill -9 + restart history
-- [x] Availability JSON encodes empty eligible as `null` (not empty body)
+- [x] Probe matrix slice: HTTP(+keyword/json/body/auth), ICMP, TCP, TLS cert, DNS, SSH banner
+- [x] Notify contract: webhook, ntfy, smtp, slack, discord, telegram + durable outbox
+- [x] Incidents open/resolve on state transitions; maintenance auto-expiry
+- [x] Auth: revocable API tokens (viewer/operator/admin); Unix peer-cred admin; `--require-auth`; non-loopback warn
+- [x] Secret redaction on channel/monitor params and import preview
+- [x] Status pages private-by-default; public allowlist; isolation tests
+- [x] SSE `/api/v1/events` with snapshot + stale events
+- [x] Config import YAML/JSON with preview + row feedback (idempotent skip)
+- [x] Parity matrix `docs/PARITY.md`
+- [x] Compact grace (≥2m after window end); spool replay retry ticker
 
-## Review trail
+## M3 gate tests
 
-1. `281e627` — **FAIL** (nextSeq after reclaim; Compact15m double-count + skipped windows; NaN JSON empty body; zero torn-tail Open fail)
-2. `453c92a` — must-fixes; **PASS WITH NOTES**
-3. Follow-ups after PASS WITH NOTES: all-zero log at offset 0 opens as empty; retention compact is data-driven from existing 1m buckets (survives multi-day downtime)
+- [x] Public data isolation
+- [x] Authorization (viewer cannot write)
+- [x] Secret redaction
+- [x] Stale streams (SSE `stale` event)
+- [x] Maintenance expiry
 
-## Residual notes (non-blocking)
+## Prior milestones
 
-- Stuck spool checkpoint if DB apply fails mid-stream (no background retry)
-- Replay does not rebuild rollups/alert state from spool alone
-- Availability reads at most 10k observations
-- Coarse log2 midpoint percentiles; tiny tier float epsilon edge cases
-- `Reclaim` does not fsync before rename
-- Compact15m only runs for completed windows missing a 15m bucket (skips already compacted)
-- Rare race: observation finishing at a 15m boundary may land in 1m after that 15m bucket was built (grace period → M3)
+M0–M2 complete — see git history / earlier STATUS sections. M2 review: **PASS WITH NOTES** on `453c92a`.
 
-## Unproven durability (do not claim)
+## Residual / M4
 
-- Power-loss mid-fsync (hardware)
-- Sustained 4 GiB spool fill under production load
-
-## M2 vs full architecture
-
-| Item | M2 behavior | Planned |
-|---|---|---|
-| Unix socket RPC | HTTP loopback only | M3 local sock + peer cred |
-| Auth / roles | None (loopback trust) | M3 |
-| Notify / multi-probe matrix | HTTP/ICMP/TCP only | M3–M4 |
+- SNMP, DoT/DoH, authenticated SSH with host-key policy
+- Rich dashboard themes / waffle / heatmaps
+- Packaging, TLS listen modes, backup/restore
+- Stuck-spool retry is best-effort replay; no dedicated collector incident object yet

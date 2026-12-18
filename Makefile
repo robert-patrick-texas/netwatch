@@ -1,6 +1,6 @@
 # Provisional binary name — change BINARY and internal/buildinfo.Name together.
 BINARY ?= netwatch
-VERSION ?= 0.2.0-m2
+VERSION ?= 0.3.0-m3
 PREFIX ?= /usr/local
 
 .PHONY: build static test vet race smoke clean install
