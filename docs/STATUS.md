@@ -6,7 +6,7 @@
 | Current milestone | **M3 — Operations** |
 | Implementation | M2 + auth/roles/tokens, Unix socket peer-cred admin, TLS/DNS/SSH probes, HTTP keyword/JSON-path, notify matrix + outbox, incidents, status pages (public isolation + HTML escape), SSE streams, config import, maintenance expiry + alert suppression, compact grace, spool retry |
 | Tests | `go test ./...` incl. api gate tests (XSS, redaction, maint suppress, SSE snapshot, health public); smoke |
-| Independent review | `14690e7` FAIL → `7afd2cd` FAIL → fixes in `53a38aa`; re-review pending. |
+| Independent review | `53a38aa`: **PASS WITH NOTES** (prior FAILs on `14690e7` / `7afd2cd` cleared) |
 | Deferred | Full SNMP/DoH/DoT/authenticated SSH, packaging/TLS modes/backup (M4), rich dashboard themes |
 
 ## M3 acceptance checklist
@@ -42,6 +42,15 @@ From FAIL on `7afd2cd` (this tip):
 1. Race-free SSE gate tests via `httptest.Server`
 2. Per-interval collector stall (`interval * DefaultStaleMult`); never-observed ignored
 3. Resolve incidents even under maintenance/pause
+
+## Residual notes (review, non-blocking)
+
+- Fleet-wide stall only (one stuck monitor does not emit SSE stale)
+- Down-through-maintenance-end does not open an incident (no state edge)
+- Outbox: no dead-letter / max-attempts; incident open + enqueue not atomic
+- `?token=` / localStorage token; email header injection via monitor name CR/LF
+- DNS `expect` substring; bare IPv6 fragile on TLS/SSH/DNS probes
+- SQLite rollback journal (not WAL)
 
 ## Residual / M4
 
