@@ -297,6 +297,7 @@ func (s *Service) RunRetention(ctx context.Context) error {
 	type purger interface {
 		PurgeRetention(context.Context, time.Time) error
 		Compact15m(context.Context, domain.MonitorID, time.Time) error
+		ListBuckets(context.Context, domain.MonitorID, domain.BucketKind, time.Time, time.Time) ([]domain.LatencyBucket, error)
 	}
 	p, ok := s.Store.(purger)
 	if !ok {
@@ -309,13 +310,27 @@ func (s *Service) RunRetention(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// Compact completed 15m windows. Hourly ticks cover ~25h of catch-up (idempotent
-	// overwrite) so we do not rebuild all ~2880 windows in the 30d 1m retain span each hour.
+	// Compact only 15m windows that still have 1m children (data-driven).
+	// Survives multi-day downtime without scanning empty slots; idempotent overwrite.
 	curStart, _ := rollup.Align15m(now)
-	oldest := now.Add(-25 * time.Hour)
-	for t := curStart.Add(-15 * time.Minute); !t.Before(oldest); t = t.Add(-15 * time.Minute) {
-		for _, m := range mons {
-			_ = p.Compact15m(ctx, m.ID, t)
+	from := now.Add(-domain.Bucket1mRetain)
+	for _, m := range mons {
+		ones, err := p.ListBuckets(ctx, m.ID, domain.Bucket1m, from, curStart)
+		if err != nil {
+			continue
+		}
+		seen := map[int64]struct{}{}
+		for _, b := range ones {
+			start, _ := rollup.Align15m(b.Start)
+			if !start.Before(curStart) {
+				continue // leave the in-progress 15m window alone
+			}
+			key := start.Unix()
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			_ = p.Compact15m(ctx, m.ID, start)
 		}
 	}
 	if s.Spool != nil {

@@ -26,7 +26,7 @@
 
 1. `281e627` — **FAIL** (nextSeq after reclaim; Compact15m double-count + skipped windows; NaN JSON empty body; zero torn-tail Open fail)
 2. `453c92a` — must-fixes; **PASS WITH NOTES**
-3. Follow-ups after PASS WITH NOTES: all-zero log at offset 0 opens as empty; retention compact window limited to ~25h catch-up
+3. Follow-ups after PASS WITH NOTES: all-zero log at offset 0 opens as empty; retention compact is data-driven from existing 1m buckets (survives multi-day downtime)
 
 ## Residual notes (non-blocking)
 
@@ -35,6 +35,7 @@
 - Availability reads at most 10k observations
 - Coarse log2 midpoint percentiles; tiny tier float epsilon edge cases
 - `Reclaim` does not fsync before rename
+- Compact15m still rewrites existing 15m buckets when 1m children remain (cheap; idempotent)
 
 ## Unproven durability (do not claim)
 
