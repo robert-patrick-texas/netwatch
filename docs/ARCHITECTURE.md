@@ -135,7 +135,7 @@ type Service interface {
 ## Open decisions (assumptions locked for M1)
 
 1. **Binary name** `netwatch` — reversible (rename cost: Makefile + imports + docs).
-2. **SQLite via `modernc.org/sqlite`** — pure Go, static-friendly; Postgres adapter deferred to M2.
+2. **SQLite via `modernc.org/sqlite`** — pure Go, static-friendly; Postgres via `pgx` (`--pg-dsn`) shares the same store contracts (M2).
 3. **ICMP** requires `CAP_NET_RAW` or root when `ping_group_range` excludes the user — document; M1 smoke uses HTTP fixture + ICMP when permitted.
 4. **Default listen:** Unix socket `$XDG_RUNTIME_DIR/netwatch.sock` + HTTP `127.0.0.1:19850`.
 5. **License Apache-2.0** until owner says otherwise.
