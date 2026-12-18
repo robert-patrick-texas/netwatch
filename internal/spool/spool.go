@@ -118,12 +118,19 @@ func (s *Spool) recoverOnOpen() error {
 			break
 		}
 		if string(hdr[0:4]) != magic {
-			// Zero-filled or torn tail after last good frame: truncate and continue.
-			// Non-zero garbage mid-stream after a gap is still truncated (recoverable);
-			// only mark degraded when we had no prior good frame and the head is corrupt.
+			// Zero-filled or torn tail: truncate to last good frame.
+			// All-zero header at offset 0 (empty reclaim + power loss) is treated as
+			// an empty log, not fatal corruption — daemon can start cleanly.
+			allZero := true
+			for _, b := range hdr[:] {
+				if b != 0 {
+					allZero = false
+					break
+				}
+			}
 			_ = s.f.Truncate(lastGood)
 			s.size = lastGood
-			if lastGood == 0 && off == 0 {
+			if lastGood == 0 && off == 0 && !allZero {
 				s.degraded = true
 				return fmt.Errorf("spool corrupt magic at %d", off)
 			}

@@ -53,6 +53,29 @@ func TestAcceptCommitReplayContiguous(t *testing.T) {
 	}
 }
 
+func TestAllZeroLogOpensEmpty(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "observations.log")
+	if err := os.WriteFile(p, make([]byte, 64), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir, &Options{Capacity: 1 << 20})
+	if err != nil {
+		t.Fatalf("all-zero log should open: %v", err)
+	}
+	defer s.Close()
+	pending, err := s.Replay(context.Background())
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("pending=%v err=%v", pending, err)
+	}
+	id, err := s.Accept(context.Background(), domain.Observation{
+		ID: "fresh", MonitorID: "m", Outcome: domain.OutcomeOK, FinishedAt: time.Now().UTC(),
+	})
+	if err != nil || id != "fresh" {
+		t.Fatalf("accept after zero log: id=%s err=%v", id, err)
+	}
+}
+
 func TestZeroFilledTornTailOpens(t *testing.T) {
 	dir := t.TempDir()
 	s, err := Open(dir, &Options{Capacity: 1 << 20})

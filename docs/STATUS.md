@@ -3,10 +3,10 @@
 | Field | Value |
 |---|---|
 | Requirements | README + docs/ARCHITECTURE.md (full product table → M4) |
-| Current milestone | **M2 — Trustworthy collection** |
+| Current milestone | **M2 — Trustworthy collection** (complete after review fixes) |
 | Implementation | M1 + spread probes, RFC3550 jitter, time-weighted SLA, 1m/15m rollups + retention, capacity spool (CRC/seq/contiguous checkpoint/reclaim), Postgres store parity |
-| Tests | `go test ./...` (avail, rollup, spool, store contracts SQLite+PG, spread, compact idempotent); `./scripts/smoke.sh` (spread/buckets/avail + kill -9 replay) |
-| Independent review | `281e627`: **FAIL** (4 must-fixes). Fixes applied; re-review pending on tip of `main`. |
+| Tests | `go test ./...` + race (SQLite+PG contracts); `./scripts/smoke.sh` (spread/buckets/avail + kill -9; with/without `cap_net_raw`) |
+| Independent review | `453c92a`: **PASS WITH NOTES** (after FAIL on `281e627` + must-fixes) |
 | Deferred | Auth/roles, Unix socket peer cred, full probe/notify matrix, packaging release (M3–M4) |
 
 ## M2 acceptance checklist
@@ -22,37 +22,24 @@
 - [x] Smoke: spread check, buckets, avail, kill -9 + restart history
 - [x] Availability JSON encodes empty eligible as `null` (not empty body)
 
-## Review must-fixes (from FAIL on 281e627)
+## Review trail
 
-1. Spool `nextSeq = max(maxSeq, checkpoint)+1` after reclaim/empty log reopen
-2. Compact15m overwrite (`PutRollup`); retention walks all completed 15m windows in 1m retain span
-3. `AvailabilityReport.MarshalJSON` → `availability: null` when NaN; `writeJSON` fails closed on encode error
-4. Zero-filled torn tail truncates on open (daemon does not exit 1)
+1. `281e627` — **FAIL** (nextSeq after reclaim; Compact15m double-count + skipped windows; NaN JSON empty body; zero torn-tail Open fail)
+2. `453c92a` — must-fixes; **PASS WITH NOTES**
+3. Follow-ups after PASS WITH NOTES: all-zero log at offset 0 opens as empty; retention compact window limited to ~25h catch-up
 
-## M1 acceptance checklist
+## Residual notes (non-blocking)
 
-- [x] Daemon starts; CLI adds local HTTP fixture + ICMP target
-- [x] Real observations in SQLite; visible in web + TUI
-- [x] Failure, recovery, pause/resume, daemon restart
-- [x] Primary-group interval inheritance (unit + integration)
-- [x] Bounded scheduling + minimal spool on write path
-- [x] First observation < 5 minutes; unproven durability called out
+- Stuck spool checkpoint if DB apply fails mid-stream (no background retry)
+- Replay does not rebuild rollups/alert state from spool alone
+- Availability reads at most 10k observations
+- Coarse log2 midpoint percentiles; tiny tier float epsilon edge cases
+- `Reclaim` does not fsync before rename
 
-## Evidence (this environment)
-
-- Toolchain: Go **1.26.0**
-- Static binary: `CGO_ENABLED=0`
-- ICMP: requires `setcap cap_net_raw+ep` or root
-- Postgres: local `postgres://netwatch:netwatch@127.0.0.1:5432/netwatch?sslmode=disable`
-
-## Unproven / residual (reviewer notes)
+## Unproven durability (do not claim)
 
 - Power-loss mid-fsync (hardware)
 - Sustained 4 GiB spool fill under production load
-- Full maint/pause timeline history across restarts (approx. from current flags)
-- Failed DB apply pins contiguous checkpoint until restart (no background retry)
-- Replay does not rebuild rollups/alert state from spool alone
-- Log2 midpoint percentiles coarse (~50% bucket width); tier float epsilon edge cases
 
 ## M2 vs full architecture
 

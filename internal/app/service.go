@@ -309,10 +309,10 @@ func (s *Service) RunRetention(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// Compact every completed 15m window that still has 1m children (idempotent overwrite).
-	// Walk back through the 1m retention window so hourly ticks do not skip 3/4 of slots.
+	// Compact completed 15m windows. Hourly ticks cover ~25h of catch-up (idempotent
+	// overwrite) so we do not rebuild all ~2880 windows in the 30d 1m retain span each hour.
 	curStart, _ := rollup.Align15m(now)
-	oldest := now.Add(-domain.Bucket1mRetain)
+	oldest := now.Add(-25 * time.Hour)
 	for t := curStart.Add(-15 * time.Minute); !t.Before(oldest); t = t.Add(-15 * time.Minute) {
 		for _, m := range mons {
 			_ = p.Compact15m(ctx, m.ID, t)
