@@ -211,4 +211,29 @@ monitors:
 YAML
 "$BIN" import --preview /tmp/nw-import.yaml | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("preview"); assert d["results"][0]["action"]=="create"; print("import preview ok")'
 
+echo "== M4 ready + metrics + backup/restore + sock CLI =="
+curl -sf "$NETWATCH_URL/api/v1/ready" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("ready") is True'
+curl -sf "$NETWATCH_URL/metrics" | grep -q netwatch_probe_starts_total || fail "metrics"
+ARCH="$DATA/backup-smoke.tgz"
+kill "$DAEMON_PID"
+wait "$DAEMON_PID" 2>/dev/null || true
+DAEMON_PID=""
+"$BIN" backup --data-dir "$DATA" --out "$ARCH" >/dev/null
+REST="$DATA/restore-target"
+"$BIN" restore --data-dir "$REST" --from "$ARCH" >/dev/null
+[[ -f "$REST/netwatch.db" ]] || fail "restore missing db"
+"$BIN" daemon --data-dir "$REST" --http "$ADDR" --workers 8 --tls-self-signed &
+DAEMON_PID=$!
+for i in $(seq 1 50); do
+  curl -sk "https://${ADDR}/api/v1/health" >/dev/null && break
+  sleep 0.1
+done
+curl -sk "https://${ADDR}/api/v1/health" | python3 -c 'import json,sys; assert json.load(sys.stdin).get("ok")'
+export NETWATCH_SOCK="$REST/netwatch.sock"
+unset NETWATCH_URL
+"$BIN" health | python3 -c 'import json,sys; assert json.load(sys.stdin).get("ok")'
+echo "M4 tls+backup+sock ok"
+"$BIN" update --check-only >/tmp/nw-upd.json || true
+python3 -c 'import json; json.load(open("/tmp/nw-upd.json"))' || fail "update json"
+
 echo "SMOKE OK"

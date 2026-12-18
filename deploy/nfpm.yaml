@@ -1,0 +1,35 @@
+# nfpm config: nfpm package -f deploy/nfpm.yaml -p deb
+name: netwatch
+arch: amd64
+platform: linux
+version: ${VERSION}
+section: net
+priority: optional
+maintainer: netwatch maintainers
+description: |
+  Single-binary Linux network availability monitor (daemon, CLI, TUI, web).
+homepage: https://github.com/robert-patrick-texas/netwatch
+license: Apache-2.0
+contents:
+  - src: ./bin/netwatch
+    dst: /usr/bin/netwatch
+    file_info:
+      mode: 0755
+  - src: ./deploy/netwatch.service
+    dst: /lib/systemd/system/netwatch.service
+    file_info:
+      mode: 0644
+  - src: ./examples/monitors.example.yaml
+    dst: /usr/share/doc/netwatch/examples/monitors.example.yaml
+    file_info:
+      mode: 0644
+  - dst: /var/lib/netwatch
+    type: dir
+    file_info:
+      mode: 0750
+scripts:
+  postinstall: ./deploy/deb/postinst
+  preremove: ./deploy/deb/prerm
+overrides:
+  deb:
+    depends: []

@@ -33,6 +33,7 @@ type OpsStore interface {
 	ListDueOutbox(ctx context.Context, now time.Time, limit int) ([]domain.NotifyOutboxItem, error)
 	MarkOutboxDelivered(ctx context.Context, id string, at time.Time) error
 	MarkOutboxRetry(ctx context.Context, id string, attempts int, next time.Time, lastErr string) error
+	MarkOutboxDeadLetter(ctx context.Context, id string, at time.Time, lastErr string) error
 
 	UpsertStatusPage(ctx context.Context, sp domain.StatusPage) error
 	GetStatusPageBySlug(ctx context.Context, slug string) (domain.StatusPage, error)
@@ -155,6 +156,9 @@ func (s *Service) enqueueNotify(ctx context.Context, o OpsStore, event string, i
 	return nil
 }
 
+// MaxOutboxAttempts before dead-letter (no further delivery attempts).
+const MaxOutboxAttempts = 8
+
 // DrainOutbox delivers due notification items.
 func (s *Service) DrainOutbox(ctx context.Context, reg *notify.Registry) error {
 	o, err := s.ops()
@@ -167,19 +171,27 @@ func (s *Service) DrainOutbox(ctx context.Context, reg *notify.Registry) error {
 		return err
 	}
 	for _, item := range items {
+		fail := func(msg string, backoff time.Duration) {
+			next := item.Attempts + 1
+			if next >= MaxOutboxAttempts {
+				_ = o.MarkOutboxDeadLetter(ctx, item.ID, now, msg)
+				return
+			}
+			_ = o.MarkOutboxRetry(ctx, item.ID, next, now.Add(backoff), msg)
+		}
 		ch, err := o.GetNotifyChannel(ctx, item.ChannelID)
 		if err != nil || !ch.Enabled {
-			_ = o.MarkOutboxRetry(ctx, item.ID, item.Attempts+1, now.Add(5*time.Minute), "channel missing/disabled")
+			fail("channel missing/disabled", 5*time.Minute)
 			continue
 		}
 		n, err := reg.Get(ch.Type)
 		if err != nil {
-			_ = o.MarkOutboxRetry(ctx, item.ID, item.Attempts+1, now.Add(time.Minute), err.Error())
+			fail(err.Error(), time.Minute)
 			continue
 		}
 		if err := n.Send(ctx, ch.Params, []byte(item.Payload)); err != nil {
 			backoff := time.Duration(1<<min(item.Attempts, 6)) * time.Minute
-			_ = o.MarkOutboxRetry(ctx, item.ID, item.Attempts+1, now.Add(backoff), err.Error())
+			fail(err.Error(), backoff)
 			continue
 		}
 		_ = o.MarkOutboxDelivered(ctx, item.ID, now)

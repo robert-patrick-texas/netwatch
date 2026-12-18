@@ -1,0 +1,21 @@
+# Import with: netwatch import [--preview] examples/monitors.example.yaml
+groups:
+  - name: edge
+    interval: 30s
+monitors:
+  - name: local-health
+    type: http
+    target: http://127.0.0.1:19850/api/v1/health
+    interval: 1m
+    group: edge
+  - name: dns-resolver
+    type: dns
+    target: example.com
+    params:
+      qtype: A
+      server: 1.1.1.1
+    interval: 1m
+  - name: tls-expiry
+    type: tls
+    target: example.com:443
+    interval: 5m

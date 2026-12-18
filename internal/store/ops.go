@@ -264,7 +264,7 @@ func (s *SQLite) ListDueOutbox(ctx context.Context, now time.Time, limit int) ([
 		limit = 50
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id,channel_id,incident_id,payload,attempts,next_attempt,last_error,delivered_at,created_at
-FROM notify_outbox WHERE delivered_at IS NULL AND next_attempt<=? ORDER BY next_attempt LIMIT ?`,
+FROM notify_outbox WHERE delivered_at IS NULL AND (dead_lettered_at IS NULL OR dead_lettered_at='') AND next_attempt<=? ORDER BY next_attempt LIMIT ?`,
 		now.UTC().Format(time.RFC3339Nano), limit)
 	if err != nil {
 		return nil, err
@@ -289,6 +289,12 @@ func (s *SQLite) MarkOutboxDelivered(ctx context.Context, id string, at time.Tim
 func (s *SQLite) MarkOutboxRetry(ctx context.Context, id string, attempts int, next time.Time, lastErr string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE notify_outbox SET attempts=?, next_attempt=?, last_error=? WHERE id=?`,
 		attempts, next.UTC().Format(time.RFC3339Nano), lastErr, id)
+	return err
+}
+
+func (s *SQLite) MarkOutboxDeadLetter(ctx context.Context, id string, at time.Time, lastErr string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE notify_outbox SET dead_lettered_at=?, last_error=?, attempts=attempts WHERE id=?`,
+		at.UTC().Format(time.RFC3339Nano), lastErr, id)
 	return err
 }
 

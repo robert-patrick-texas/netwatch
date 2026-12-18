@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -13,6 +14,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/crypto/acme/autocert"
+
 	"netwatch/internal/api"
 	"netwatch/internal/app"
 	"netwatch/internal/auth"
@@ -21,22 +24,31 @@ import (
 	"netwatch/internal/domain"
 	"netwatch/internal/notify"
 	"netwatch/internal/probe"
+	"netwatch/internal/proxytrust"
 	"netwatch/internal/schedule"
 	"netwatch/internal/spool"
 	"netwatch/internal/store"
+	"netwatch/internal/tlsutil"
 )
 
 // Run starts the collector daemon. Returns process exit code.
 func Run(args []string) int {
 	fs := flag.NewFlagSet("daemon", flag.ContinueOnError)
 	dataDir := fs.String("data-dir", defaultDataDir(), "state directory")
-	httpAddr := fs.String("http", buildinfo.DefaultHTTPAddr, "HTTP listen address")
+	httpAddr := fs.String("http", buildinfo.DefaultHTTPAddr, "HTTP/HTTPS listen address")
 	sockPath := fs.String("sock", "", "Unix socket path (default: <data-dir>/netwatch.sock)")
 	workers := fs.Int("workers", 64, "max concurrent probes")
 	pgDSN := fs.String("pg-dsn", "", "PostgreSQL DSN (empty = SQLite under data-dir)")
 	spoolDirFlag := fs.String("spool-dir", "", "spool directory (default: <data-dir>/spool)")
 	spoolCap := fs.Int64("spool-capacity", 4<<30, "spool capacity in bytes (default 4GiB)")
 	requireAuth := fs.Bool("require-auth", false, "require API tokens even on loopback HTTP")
+	tlsCert := fs.String("tls-cert", "", "TLS certificate PEM (with --tls-key)")
+	tlsKey := fs.String("tls-key", "", "TLS private key PEM")
+	tlsSelfSigned := fs.Bool("tls-self-signed", false, "generate/persist self-signed cert under data-dir/tls")
+	acmeDomain := fs.String("acme-domain", "", "enable ACME (Let's Encrypt) for this hostname")
+	acmeEmail := fs.String("acme-email", "", "ACME registration email")
+	acmeCache := fs.String("acme-cache", "", "ACME cache dir (default: <data-dir>/acme)")
+	trustedProxies := fs.String("trusted-proxies", "", "comma-separated CIDRs allowed to set X-Forwarded-* (reverse-proxy termination)")
 	fs.SetOutput(os.Stderr)
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -135,7 +147,6 @@ func Run(args []string) int {
 		notify.NewSlack(), notify.NewDiscord(), notify.NewTelegram(),
 	)
 
-	// Background: retention, maintenance expiry, notify outbox, spool retry.
 	go func() {
 		t := time.NewTicker(time.Minute)
 		defer t.Stop()
@@ -154,7 +165,7 @@ func Run(args []string) int {
 				if err := svc.DrainOutbox(context.Background(), notifyReg); err != nil {
 					log.Warn("notify drain", "err", err)
 				}
-				replayPending() // stuck spool checkpoint retry
+				replayPending()
 			case <-hour.C:
 				if err := svc.RunRetention(context.Background()); err != nil {
 					log.Warn("retention", "err", err)
@@ -164,9 +175,66 @@ func Run(args []string) int {
 	}()
 
 	srv := api.New(svc)
-	handler := srv.Handler()
+	handler := http.Handler(srv.Handler())
+	if nets, err := proxytrust.ParseCIDRs(*trustedProxies); err != nil {
+		log.Error("trusted-proxies", "err", err)
+		return 2
+	} else if len(nets) > 0 {
+		handler = (&proxytrust.Trust{Nets: nets}).Middleware(handler)
+		log.Info("trusted proxies enabled", "cidrs", *trustedProxies)
+	}
 
 	httpSrv := &http.Server{Addr: *httpAddr, Handler: handler}
+	tlsMode := "off"
+	var tlsCfg *tls.Config
+
+	switch {
+	case *acmeDomain != "":
+		cache := *acmeCache
+		if cache == "" {
+			cache = filepath.Join(*dataDir, "acme")
+		}
+		m := &autocert.Manager{
+			Prompt:     autocert.AcceptTOS,
+			HostPolicy: autocert.HostWhitelist(*acmeDomain),
+			Cache:      autocert.DirCache(cache),
+			Email:      *acmeEmail,
+		}
+		tlsCfg = m.TLSConfig()
+		tlsMode = "acme:" + *acmeDomain
+		// Prefer :443 when ACME is on and default loopback was left unchanged.
+		if *httpAddr == buildinfo.DefaultHTTPAddr {
+			*httpAddr = ":443"
+			httpSrv.Addr = *httpAddr
+		}
+	case *tlsSelfSigned:
+		cert, key, err := tlsutil.EnsureSelfSigned(filepath.Join(*dataDir, "tls"), "netwatch.local")
+		if err != nil {
+			log.Error("self-signed tls", "err", err)
+			return 1
+		}
+		tlsCfg, err = tlsutil.LoadServerTLS(cert, key)
+		if err != nil {
+			log.Error("load self-signed", "err", err)
+			return 1
+		}
+		tlsMode = "self-signed"
+	case *tlsCert != "" || *tlsKey != "":
+		if *tlsCert == "" || *tlsKey == "" {
+			log.Error("both --tls-cert and --tls-key are required")
+			return 2
+		}
+		tlsCfg, err = tlsutil.LoadServerTLS(*tlsCert, *tlsKey)
+		if err != nil {
+			log.Error("tls cert", "err", err)
+			return 1
+		}
+		tlsMode = "files"
+	}
+	if tlsCfg != nil {
+		httpSrv.TLSConfig = tlsCfg
+	}
+
 	ln, err := net.Listen("tcp", *httpAddr)
 	if err != nil {
 		log.Error("listen", "err", err)
@@ -195,10 +263,16 @@ func Run(args []string) int {
 	}
 
 	log.Info("daemon listening",
-		"http", ln.Addr().String(), "sock", sock, "data", *dataDir, "spool", spoolDir, "version", buildinfo.Version)
+		"http", ln.Addr().String(), "tls", tlsMode, "sock", sock, "data", *dataDir, "spool", spoolDir, "version", buildinfo.Version)
 
 	errCh := make(chan error, 2)
-	go func() { errCh <- httpSrv.Serve(ln) }()
+	go func() {
+		if tlsCfg != nil {
+			errCh <- httpSrv.ServeTLS(ln, "", "")
+			return
+		}
+		errCh <- httpSrv.Serve(ln)
+	}()
 	go func() { errCh <- unixSrv.Serve(uln) }()
 
 	select {

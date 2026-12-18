@@ -45,3 +45,9 @@
 - **Rationale:** `golang.org/x/net` and `modernc.org/sqlite` pulled Go ≥1.26; `GOTOOLCHAIN` downloaded `go1.26.0`.
 - **Alternatives:** Pin older x/net for host 1.22.2.
 - **Reversal cost:** Low if we pin older deps before release.
+
+## D8 — M4 TLS / packaging
+
+- **Rationale:** ACME via `golang.org/x/crypto/acme/autocert`; nfpm config with tarball fallback when nfpm is absent; outbox dead-letter after 8 attempts.
+- **Alternatives:** Full debian/ source tree; Caddy-style cert UI; infinite outbox retry.
+- **Reversal cost:** Low for packaging; ACME cache is local under `data-dir/acme`.

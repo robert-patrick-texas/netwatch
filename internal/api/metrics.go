@@ -1,0 +1,62 @@
+package api
+
+import (
+	"fmt"
+	"net/http"
+	"runtime"
+	"time"
+
+	"netwatch/internal/buildinfo"
+)
+
+func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
+	h := s.Svc.Health(r.Context())
+	ready := true
+	if full, _ := h["spool_full"].(bool); full {
+		ready = false
+	}
+	status := 200
+	if !ready {
+		status = 503
+	}
+	writeJSON(w, status, map[string]any{
+		"ready": ready,
+		"ok":    ready,
+		"spool_full": h["spool_full"],
+		"spool_degraded": h["spool_degraded"],
+		"version": buildinfo.Version,
+	})
+}
+
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	h := s.Svc.Health(r.Context())
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	now := time.Now().Unix()
+	fmt.Fprintf(w, "# HELP netwatch_info Build info.\n# TYPE netwatch_info gauge\n")
+	fmt.Fprintf(w, "netwatch_info{version=%q} 1 %d\n", buildinfo.Version, now)
+	fmt.Fprintf(w, "# HELP netwatch_spool_size_bytes Spool file size.\n# TYPE netwatch_spool_size_bytes gauge\n")
+	fmt.Fprintf(w, "netwatch_spool_size_bytes %v\n", h["spool_size"])
+	fmt.Fprintf(w, "# HELP netwatch_spool_full Spool at capacity.\n# TYPE netwatch_spool_full gauge\n")
+	fmt.Fprintf(w, "netwatch_spool_full %s\n", bool01(h["spool_full"]))
+	fmt.Fprintf(w, "# HELP netwatch_spool_degraded Spool degraded/gap.\n# TYPE netwatch_spool_degraded gauge\n")
+	fmt.Fprintf(w, "netwatch_spool_degraded %s\n", bool01(h["spool_degraded"]))
+	fmt.Fprintf(w, "# HELP netwatch_probe_starts_total Probe starts since process boot.\n# TYPE netwatch_probe_starts_total counter\n")
+	fmt.Fprintf(w, "netwatch_probe_starts_total %v\n", h["probe_starts"])
+	fmt.Fprintf(w, "# HELP netwatch_active_workers In-flight probes.\n# TYPE netwatch_active_workers gauge\n")
+	fmt.Fprintf(w, "netwatch_active_workers %v\n", h["active_workers"])
+	fmt.Fprintf(w, "# HELP netwatch_missed_work_total Scheduler missed work signals.\n# TYPE netwatch_missed_work_total counter\n")
+	fmt.Fprintf(w, "netwatch_missed_work_total %v\n", h["missed_work"])
+	fmt.Fprintf(w, "# HELP netwatch_process_resident_memory_bytes RSS estimate.\n# TYPE netwatch_process_resident_memory_bytes gauge\n")
+	fmt.Fprintf(w, "netwatch_process_resident_memory_bytes %d\n", ms.Sys)
+	fmt.Fprintf(w, "# HELP go_goroutines Number of goroutines.\n# TYPE go_goroutines gauge\n")
+	fmt.Fprintf(w, "go_goroutines %d\n", runtime.NumGoroutine())
+}
+
+func bool01(v any) string {
+	if b, ok := v.(bool); ok && b {
+		return "1"
+	}
+	return "0"
+}

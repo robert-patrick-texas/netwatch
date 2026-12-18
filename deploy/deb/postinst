@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+if ! getent group netwatch >/dev/null; then
+  groupadd --system netwatch
+fi
+if ! getent passwd netwatch >/dev/null; then
+  useradd --system --gid netwatch --home-dir /var/lib/netwatch --shell /usr/sbin/nologin netwatch
+fi
+install -d -o netwatch -g netwatch -m 0750 /var/lib/netwatch
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl daemon-reload || true
+fi
+exit 0

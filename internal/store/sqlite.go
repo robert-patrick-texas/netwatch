@@ -24,6 +24,10 @@ func OpenSQLite(path string) (*SQLite, error) {
 	}
 	db.SetMaxOpenConns(1)
 	s := &SQLite{db: db}
+	if _, err := db.Exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;`); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("sqlite pragmas: %w", err)
+	}
 	if err := s.Migrate(context.Background()); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -96,8 +100,9 @@ CREATE TABLE IF NOT EXISTS status_pages (
 	if err != nil {
 		return err
 	}
-	// Best-effort additive column for upgrades from M1 schemas.
+	// Best-effort additive columns for upgrades.
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE observations ADD COLUMN jitter_ns INTEGER DEFAULT 0`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE notify_outbox ADD COLUMN dead_lettered_at TEXT`)
 	return nil
 }
 

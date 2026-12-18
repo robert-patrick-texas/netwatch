@@ -85,7 +85,8 @@ CREATE TABLE IF NOT EXISTS notify_channels (
 );
 CREATE TABLE IF NOT EXISTS notify_outbox (
   id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, incident_id TEXT, payload TEXT,
-  attempts INT, next_attempt TIMESTAMPTZ, last_error TEXT, delivered_at TIMESTAMPTZ, created_at TIMESTAMPTZ
+  attempts INT, next_attempt TIMESTAMPTZ, last_error TEXT, delivered_at TIMESTAMPTZ, created_at TIMESTAMPTZ,
+  dead_lettered_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_outbox_due ON notify_outbox(delivered_at, next_attempt);
 CREATE TABLE IF NOT EXISTS status_pages (
@@ -93,7 +94,11 @@ CREATE TABLE IF NOT EXISTS status_pages (
   branding TEXT, incident_note TEXT, monitor_ids TEXT, created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ
 );
 `)
-	return err
+	if err != nil {
+		return err
+	}
+	_, _ = p.db.ExecContext(ctx, `ALTER TABLE notify_outbox ADD COLUMN IF NOT EXISTS dead_lettered_at TIMESTAMPTZ`)
+	return nil
 }
 
 func (p *Postgres) UpsertHost(ctx context.Context, h domain.Host) error {

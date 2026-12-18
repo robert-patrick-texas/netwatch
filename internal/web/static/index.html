@@ -15,6 +15,16 @@
   <main>
     <section class="toolbar">
       <label>Filter <input id="filter" type="search" placeholder="name or target" /></label>
+      <label>Theme
+        <select id="theme" aria-label="Theme">
+          <option value="cool">cool blue</option>
+          <option value="light">light</option>
+          <option value="dark">dark</option>
+          <option value="retro">retro / terminal</option>
+          <option value="neon">neon</option>
+          <option value="noc">high-contrast NOC</option>
+        </select>
+      </label>
       <button type="button" id="refresh">Refresh</button>
     </section>
     <section id="rows" class="rows" aria-live="polite"></section>

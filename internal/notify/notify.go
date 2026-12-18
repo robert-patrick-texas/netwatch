@@ -155,8 +155,16 @@ func (s *SMTPNotifier) Send(ctx context.Context, params map[string]string, paylo
 	}
 	var p Payload
 	_ = json.Unmarshal(payload, &p)
+	safe := func(s string) string {
+		return strings.Map(func(r rune) rune {
+			if r == '\r' || r == '\n' {
+				return ' '
+			}
+			return r
+		}, s)
+	}
 	msg := []byte(fmt.Sprintf("To: %s\r\nSubject: netwatch %s %s\r\n\r\n%s %s %s\r\n%s\r\n",
-		to, p.Event, p.Monitor, p.Event, p.Monitor, p.State, p.Message))
+		safe(to), safe(p.Event), safe(p.Monitor), safe(p.Event), safe(p.Monitor), safe(string(p.State)), safe(p.Message)))
 	addr := host
 	if !strings.Contains(addr, ":") {
 		addr += ":25"

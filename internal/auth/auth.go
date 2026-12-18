@@ -103,7 +103,8 @@ func (a *Auther) Middleware(next http.Handler) http.Handler {
 		path := r.URL.Path
 		// Public status pages and liveness — no auth.
 		if strings.HasPrefix(path, "/api/v1/public/") || strings.HasPrefix(path, "/status/") ||
-			path == "/api/v1/health" {
+			path == "/api/v1/health" || path == "/api/v1/ready" ||
+			path == "/metrics" || path == "/api/v1/metrics" {
 			next.ServeHTTP(w, r)
 			return
 		}

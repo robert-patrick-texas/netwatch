@@ -1,0 +1,23 @@
+# Persistent volume example for netwatch (non-root image).
+services:
+  netwatch:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: netwatch:local
+    restart: unless-stopped
+    ports:
+      - "19850:19850"
+    volumes:
+      - netwatch-data:/data
+    environment:
+      - NETWATCH_DATA=/data
+    command:
+      - daemon
+      - --data-dir=/data
+      - --http=0.0.0.0:19850
+      - --require-auth
+      - --trusted-proxies=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+
+volumes:
+  netwatch-data:

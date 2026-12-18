@@ -4,7 +4,7 @@ Single-binary Linux network availability monitor: daemon, CLI, SSH TUI, and embe
 
 **Provisional name:** `netwatch` (rename via `Makefile` `BINARY` + `internal/buildinfo.Name`).  
 **License:** Apache-2.0 (provisional).  
-**Status:** M3 operations — see `docs/STATUS.md` and `docs/PARITY.md`.
+**Status:** M4 release — see `docs/STATUS.md`, `docs/INSTALL.md`, `docs/PARITY.md`.
 
 ## Quick start
 
@@ -14,11 +14,16 @@ make build
 # also listens on ./data/netwatch.sock (same-UID peer = admin)
 
 export NETWATCH_URL=http://127.0.0.1:19850
+# or: export NETWATCH_SOCK=./data/netwatch.sock
 ./bin/netwatch add --name local-web --type http --target http://127.0.0.1:19850/api/v1/health
 ./bin/netwatch status
-./bin/netwatch token create --name admin --role admin   # after first token, HTTP needs auth
+./bin/netwatch token create --name admin --role admin
 export NETWATCH_TOKEN=nw_…
 ```
+
+TLS: `--tls-self-signed` / `--tls-cert`+`--tls-key` / `--acme-domain`.  
+Backup: `netwatch backup --data-dir ./data --out backup.tgz`.  
+Update: `netwatch update --check-only`.
 
 Probe types: `http`, `icmp`, `tcp`, `tls`, `dns`, `ssh`.  
 Public status pages: `status-page create --slug ops --title Ops --public --monitors <id>` → `/status/ops`.
@@ -28,11 +33,15 @@ Public status pages: `status-page create --slug ops --title Ops --public --monit
 ```bash
 make build && make test && make vet
 ./scripts/smoke.sh
+./scripts/bench.sh          # scaled profile; BENCH_N=1000 for full
+./scripts/package-deb.sh    # .deb via nfpm or layout tarball
 ```
 
 ## Docs
 
 - `docs/ARCHITECTURE.md` — packages and boundaries  
+- `docs/INSTALL.md` / `docs/BACKUP.md` / `docs/TLS.md` / `docs/UPDATE.md`  
 - `docs/MEASUREMENT.md` — SLA / rollups  
 - `docs/PARITY.md` — CLI / API / web / TUI matrix  
 - `docs/STATUS.md` — milestone gate record  
+- `docs/BENCH.md` — latest local bench snapshot (generated)  

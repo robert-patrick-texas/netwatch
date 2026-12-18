@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"netwatch/internal/domain"
+	"netwatch/internal/netutil"
 )
 
 // SSHProbe checks TCP reachability and optional SSH banner (no auth by default).
@@ -21,10 +22,7 @@ func (p *SSHProbe) Type() domain.CheckType { return domain.CheckSSH }
 func (p *SSHProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.Observation, error) {
 	startMono := time.Now()
 	obs := domain.Observation{MonitorID: spec.MonitorID, StartedAt: time.Now().UTC(), Sent: 1}
-	addr := spec.Target
-	if !strings.Contains(addr, ":") {
-		addr += ":22"
-	}
+	addr := netutil.JoinHostPort(spec.Target, "22")
 	d := net.Dialer{}
 	conn, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {

@@ -212,7 +212,7 @@ func (p *Postgres) ListDueOutbox(ctx context.Context, now time.Time, limit int) 
 		limit = 50
 	}
 	rows, err := p.db.QueryContext(ctx, `SELECT id,channel_id,incident_id,payload,attempts,next_attempt,last_error,delivered_at,created_at
-FROM notify_outbox WHERE delivered_at IS NULL AND next_attempt<=$1 ORDER BY next_attempt LIMIT $2`, now.UTC(), limit)
+FROM notify_outbox WHERE delivered_at IS NULL AND dead_lettered_at IS NULL AND next_attempt<=$1 ORDER BY next_attempt LIMIT $2`, now.UTC(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -236,6 +236,12 @@ func (p *Postgres) MarkOutboxDelivered(ctx context.Context, id string, at time.T
 func (p *Postgres) MarkOutboxRetry(ctx context.Context, id string, attempts int, next time.Time, lastErr string) error {
 	_, err := p.db.ExecContext(ctx, `UPDATE notify_outbox SET attempts=$1, next_attempt=$2, last_error=$3 WHERE id=$4`,
 		attempts, next.UTC(), lastErr, id)
+	return err
+}
+
+func (p *Postgres) MarkOutboxDeadLetter(ctx context.Context, id string, at time.Time, lastErr string) error {
+	_, err := p.db.ExecContext(ctx, `UPDATE notify_outbox SET dead_lettered_at=$1, last_error=$2 WHERE id=$3`,
+		at.UTC(), lastErr, id)
 	return err
 }
 

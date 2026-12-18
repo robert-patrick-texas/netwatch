@@ -1,4 +1,4 @@
-:root {
+:root, [data-theme="cool"] {
   --bg0: #0b1220;
   --bg1: #121a2b;
   --ink: #e8eef8;
@@ -10,7 +10,85 @@
   --unk: #7a8799;
   --accent: #4da3ff;
   --focus: #7ec8ff;
+  --panel: #0e1624;
   font-family: "IBM Plex Sans", "Segoe UI", sans-serif;
+}
+
+[data-theme="light"] {
+  --bg0: #f3f6fb;
+  --bg1: #e7edf7;
+  --ink: #152033;
+  --muted: #5a6b84;
+  --line: #c5d0e2;
+  --ok: #1a8f5c;
+  --down: #c62828;
+  --deg: #b8860b;
+  --unk: #6b778c;
+  --accent: #1f6feb;
+  --focus: #1f6feb;
+  --panel: #ffffff;
+}
+
+[data-theme="dark"] {
+  --bg0: #0a0a0a;
+  --bg1: #121212;
+  --ink: #f2f2f2;
+  --muted: #9a9a9a;
+  --line: #2a2a2a;
+  --ok: #5cdb95;
+  --down: #ff5c5c;
+  --deg: #ffcc66;
+  --unk: #888;
+  --accent: #8ab4ff;
+  --focus: #8ab4ff;
+  --panel: #161616;
+}
+
+[data-theme="retro"] {
+  --bg0: #001a00;
+  --bg1: #002400;
+  --ink: #33ff66;
+  --muted: #1faa44;
+  --line: #0d3d14;
+  --ok: #33ff66;
+  --down: #ff3333;
+  --deg: #cccc33;
+  --unk: #1faa44;
+  --accent: #66ff99;
+  --focus: #66ff99;
+  --panel: #001f00;
+  font-family: "IBM Plex Mono", "Cascadia Code", ui-monospace, monospace;
+}
+
+[data-theme="neon"] {
+  --bg0: #05010f;
+  --bg1: #12061f;
+  --ink: #f8f0ff;
+  --muted: #a98bc8;
+  --line: #3a1f5c;
+  --ok: #39ff14;
+  --down: #ff1493;
+  --deg: #ffe600;
+  --unk: #7a6a9a;
+  --accent: #00f0ff;
+  --focus: #ff00ea;
+  --panel: #0c0420;
+}
+
+[data-theme="noc"] {
+  --bg0: #000;
+  --bg1: #000;
+  --ink: #fff;
+  --muted: #ddd;
+  --line: #fff;
+  --ok: #fff;
+  --down: #fff;
+  --deg: #fff;
+  --unk: #bbb;
+  --accent: #fff;
+  --focus: #fff;
+  --panel: #000;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
 }
 
 * { box-sizing: border-box; }
@@ -19,7 +97,7 @@ body {
   min-height: 100vh;
   color: var(--ink);
   background:
-    radial-gradient(1200px 600px at 10% -10%, #1a3a66 0%, transparent 55%),
+    radial-gradient(1200px 600px at 10% -10%, color-mix(in srgb, var(--accent) 28%, transparent) 0%, transparent 55%),
     linear-gradient(180deg, var(--bg0), var(--bg1));
 }
 
@@ -42,11 +120,12 @@ main { padding: 1rem 1.25rem 3rem; max-width: 1100px; }
 }
 label { display: grid; gap: 0.35rem; font-size: 0.85rem; color: var(--muted); }
 input, select, button {
-  font: inherit; color: var(--ink); background: #0e1624; border: 1px solid var(--line);
+  font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line);
   border-radius: 6px; padding: 0.55rem 0.7rem;
 }
 button {
-  background: linear-gradient(180deg, #2a6fb8, #1d4f86); border-color: #3b7ec4; cursor: pointer;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 70%, #000), color-mix(in srgb, var(--accent) 40%, #000));
+  border-color: var(--accent); cursor: pointer;
 }
 button:focus-visible, input:focus-visible, select:focus-visible {
   outline: 2px solid var(--focus); outline-offset: 2px;
@@ -80,8 +159,18 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em;
   color: var(--muted); border: 1px solid var(--line); padding: 0.15rem 0.4rem; border-radius: 4px;
 }
-.badge.warn { color: var(--deg); border-color: #6a5a22; }
-.badge.danger { color: var(--down); border-color: #6a3030; }
+.badge.warn { color: var(--deg); }
+.badge.danger { color: var(--down); }
+
+.waffle {
+  display: grid; grid-template-columns: repeat(24, 8px); gap: 2px; margin-top: 0.35rem;
+}
+.waffle i {
+  width: 8px; height: 8px; border-radius: 1px; background: var(--unk); display: block;
+}
+.waffle i.ok { background: var(--ok); }
+.waffle i.down { background: var(--down); }
+.waffle i.deg { background: var(--deg); }
 
 .wizard {
   margin-top: 2rem; padding-top: 1rem; border-top: 1px solid var(--line);
@@ -92,3 +181,6 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .msg.err { color: var(--down); }
 
 .empty { color: var(--muted); padding: 1rem 0; }
+
+[data-theme="noc"] .row { border-bottom-style: solid; border-bottom-width: 2px; }
+[data-theme="noc"] button { background: #000; color: #fff; border: 2px solid #fff; border-radius: 0; }

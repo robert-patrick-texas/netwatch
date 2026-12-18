@@ -1,5 +1,6 @@
 [Unit]
 Description=netwatch availability collector
+Documentation=https://github.com/robert-patrick-texas/netwatch
 After=network-online.target
 Wants=network-online.target
 
@@ -7,15 +8,21 @@ Wants=network-online.target
 Type=simple
 User=netwatch
 Group=netwatch
-ExecStart=/usr/local/bin/netwatch daemon --data-dir /var/lib/netwatch --http 127.0.0.1:19850 --workers 64
+ExecStart=/usr/bin/netwatch daemon --data-dir /var/lib/netwatch --http 127.0.0.1:19850 --workers 64 --require-auth
 Restart=on-failure
 RestartSec=2
+# For ICMP probes:
 # AmbientCapabilities=CAP_NET_RAW
 # CapabilityBoundingSet=CAP_NET_RAW
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/netwatch
+ProtectHome=true
 PrivateTmp=true
+ReadWritePaths=/var/lib/netwatch
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
 
 [Install]
 WantedBy=multi-user.target

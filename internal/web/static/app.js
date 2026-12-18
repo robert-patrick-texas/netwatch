@@ -42,12 +42,15 @@ function render(rows) {
     if (r.collector_degraded) badges.push('<span class="badge danger">collector</span>');
     badges.push(`<span class="badge">${r.interval_source || "?"}</span>`);
     badges.push(`<span class="badge">${fmtRTT(r.last_rtt_ns)}</span>`);
+    const cell = st === "healthy" ? "ok" : st === "down" ? "down" : st === "degraded" ? "deg" : "";
+    const waffle = Array.from({ length: 24 }, (_, i) => `<i class="${i < 20 ? cell : ""}"></i>`).join("");
     return `<article class="row" tabindex="0">
       <div class="sym ${st}" title="${st}">${SYM[st] || "?"}</div>
       <div>
         <div class="name">${escapeHtml(r.name)} <span class="target">${escapeHtml(r.type)}</span></div>
         <div class="target">${escapeHtml(r.target)}</div>
         <div class="src">${st} · last ${r.last_at ? new Date(r.last_at).toISOString() : "never"} · ${escapeHtml(r.message || "")}</div>
+        <div class="waffle" title="recent state strip" aria-hidden="true">${waffle}</div>
       </div>
       <div class="badges">${badges.join("")}</div>
     </article>`;
@@ -79,6 +82,19 @@ async function refresh() {
 
 document.getElementById("refresh").addEventListener("click", refresh);
 filterEl.addEventListener("input", () => refresh());
+
+(function initTheme() {
+  const sel = document.getElementById("theme");
+  const saved = localStorage.getItem("netwatch_theme") || "cool";
+  document.documentElement.setAttribute("data-theme", saved);
+  if (sel) {
+    sel.value = saved;
+    sel.addEventListener("change", () => {
+      document.documentElement.setAttribute("data-theme", sel.value);
+      localStorage.setItem("netwatch_theme", sel.value);
+    });
+  }
+})();
 
 document.getElementById("add").addEventListener("submit", async (ev) => {
   ev.preventDefault();

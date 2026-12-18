@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"netwatch/internal/domain"
+	"netwatch/internal/netutil"
 )
 
 // DNSProbe resolves a name and optionally checks for an expected answer.
@@ -31,10 +32,7 @@ func (p *DNSProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.O
 	}
 	resolver := p.Resolver
 	if server := spec.Params["server"]; server != "" {
-		addr := server
-		if !strings.Contains(addr, ":") {
-			addr = addr + ":53"
-		}
+		addr := netutil.JoinHostPort(server, "53")
 		resolver = &net.Resolver{
 			PreferGo: true,
 			Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -96,8 +94,16 @@ func (p *DNSProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.O
 	obs.Message = fmt.Sprintf("%s=%s", qtype, strings.Join(addrs, ","))
 	if expect := spec.Params["expect"]; expect != "" {
 		found := false
+		exactIP := net.ParseIP(expect) != nil
 		for _, a := range addrs {
-			if strings.EqualFold(a, expect) || strings.Contains(a, expect) {
+			if exactIP {
+				if a == expect {
+					found = true
+					break
+				}
+				continue
+			}
+			if strings.EqualFold(a, expect) {
 				found = true
 				break
 			}

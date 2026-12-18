@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"net"
 	"strconv"
-	"strings"
 	"time"
 
 	"netwatch/internal/domain"
+	"netwatch/internal/netutil"
 )
 
 // TLSProbe checks TLS handshake and certificate expiry.
@@ -22,14 +22,8 @@ func (p *TLSProbe) Type() domain.CheckType { return domain.CheckTLS }
 func (p *TLSProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.Observation, error) {
 	startMono := time.Now()
 	obs := domain.Observation{MonitorID: spec.MonitorID, StartedAt: time.Now().UTC(), Sent: 1}
-	addr := spec.Target
-	if !strings.Contains(addr, ":") {
-		addr += ":443"
-	}
-	host, _, _ := net.SplitHostPort(addr)
-	if host == "" {
-		host = spec.Target
-	}
+	addr := netutil.JoinHostPort(spec.Target, "443")
+	host := netutil.HostOf(addr)
 	d := net.Dialer{}
 	raw, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {

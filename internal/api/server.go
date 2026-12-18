@@ -39,6 +39,9 @@ func New(svc *app.Service) *Server {
 
 func (s *Server) routes() {
 	s.Mux.HandleFunc("/api/v1/health", s.handleHealth)
+	s.Mux.HandleFunc("/api/v1/ready", s.handleReady)
+	s.Mux.HandleFunc("/metrics", s.handleMetrics)
+	s.Mux.HandleFunc("/api/v1/metrics", s.handleMetrics)
 	s.Mux.HandleFunc("/api/v1/status", s.handleStatus)
 	s.Mux.HandleFunc("/api/v1/events", s.handleSSE)
 	s.Mux.HandleFunc("/api/v1/monitors", s.handleMonitors)

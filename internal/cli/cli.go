@@ -13,8 +13,10 @@ import (
 	"time"
 
 	"netwatch/internal/app"
+	"netwatch/internal/backup"
 	"netwatch/internal/buildinfo"
 	"netwatch/internal/domain"
+	"netwatch/internal/update"
 )
 
 // Exit codes (stable).
@@ -30,7 +32,7 @@ func Run(args []string) int {
 	if len(args) == 0 {
 		return help(os.Stderr)
 	}
-	base := envOr("NETWATCH_URL", "http://"+buildinfo.DefaultHTTPAddr)
+	base := apiBase(envOr("NETWATCH_URL", "http://"+buildinfo.DefaultHTTPAddr))
 	switch args[0] {
 	case "help", "-h", "--help":
 		return help(os.Stdout)
@@ -63,6 +65,12 @@ func Run(args []string) int {
 		return cmdImport(base, args[1:])
 	case "status-page":
 		return cmdStatusPage(base, args[1:])
+	case "backup":
+		return cmdBackup(args[1:])
+	case "restore":
+		return cmdRestore(args[1:])
+	case "update":
+		return cmdUpdate(args[1:])
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n", args[0])
 		return help(os.Stderr)
@@ -86,11 +94,15 @@ Usage:
   %s token create --name N --role viewer|operator|admin
   %s import [--preview] <file.yaml|json>
   %s status-page create --slug S --title T --public --monitors id,id
+  %s backup --data-dir DIR --out FILE.tgz
+  %s restore --data-dir DIR --from FILE.tgz [--force]
+  %s update [--check-only] [--apply] [--metadata-url URL]
   %s health
   %s version
 
-Env: NETWATCH_URL (default http://%s); NETWATCH_TOKEN for Bearer auth
-`, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.DefaultHTTPAddr)
+Env: NETWATCH_URL (default http://%s); NETWATCH_TOKEN for Bearer auth;
+     NETWATCH_SOCK=/path/netwatch.sock uses Unix socket (peer-cred admin)
+`, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.DefaultHTTPAddr)
 	return ExitUsage
 }
 
@@ -102,7 +114,25 @@ func envOr(k, def string) string {
 }
 
 func client() *http.Client {
+	if sock := os.Getenv("NETWATCH_SOCK"); sock != "" {
+		return &http.Client{
+			Timeout: 15 * time.Second,
+			Transport: &http.Transport{
+				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					var d net.Dialer
+					return d.DialContext(ctx, "unix", sock)
+				},
+			},
+		}
+	}
 	return &http.Client{Timeout: 15 * time.Second}
+}
+
+func apiBase(base string) string {
+	if os.Getenv("NETWATCH_SOCK") != "" {
+		return "http://netwatch.sock"
+	}
+	return base
 }
 
 func doReq(method, url, body string) (*http.Response, error) {
@@ -519,6 +549,76 @@ func cmdMaint(base string, args []string) int {
 	fmt.Println()
 	if resp.StatusCode >= 400 {
 		return ExitFailed
+	}
+	return ExitOK
+}
+
+func cmdBackup(args []string) int {
+	fs := flag.NewFlagSet("backup", flag.ContinueOnError)
+	dataDir := fs.String("data-dir", "", "daemon data directory")
+	out := fs.String("out", "", "output .tgz path")
+	fs.SetOutput(os.Stderr)
+	if err := fs.Parse(args); err != nil || *dataDir == "" || *out == "" {
+		fmt.Fprintln(os.Stderr, "usage: netwatch backup --data-dir DIR --out FILE.tgz")
+		return ExitUsage
+	}
+	if err := backup.Create(*dataDir, *out); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return ExitFailed
+	}
+	fmt.Println(*out)
+	return ExitOK
+}
+
+func cmdRestore(args []string) int {
+	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
+	dataDir := fs.String("data-dir", "", "destination data directory")
+	from := fs.String("from", "", "backup .tgz")
+	force := fs.Bool("force", false, "overwrite non-empty data-dir")
+	fs.SetOutput(os.Stderr)
+	if err := fs.Parse(args); err != nil || *dataDir == "" || *from == "" {
+		fmt.Fprintln(os.Stderr, "usage: netwatch restore --data-dir DIR --from FILE.tgz [--force]")
+		return ExitUsage
+	}
+	if err := backup.Restore(*from, *dataDir, *force); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return ExitFailed
+	}
+	fmt.Println("restored to", *dataDir)
+	return ExitOK
+}
+
+func cmdUpdate(args []string) int {
+	fs := flag.NewFlagSet("update", flag.ContinueOnError)
+	checkOnly := fs.Bool("check-only", true, "only check for updates (default)")
+	apply := fs.Bool("apply", false, "download and atomically replace this binary")
+	meta := fs.String("metadata-url", "", "release metadata URL (default: GitHub latest)")
+	fs.SetOutput(os.Stderr)
+	_ = fs.Parse(args)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if *apply {
+		exe, err := os.Executable()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return ExitFailed
+		}
+		res, err := update.Apply(ctx, *meta, exe)
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(res)
+		if err != nil {
+			return ExitFailed
+		}
+		return ExitOK
+	}
+	_ = checkOnly
+	res, err := update.Check(ctx, *meta)
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(res)
+	if err != nil {
+		return ExitUnavailable
 	}
 	return ExitOK
 }
