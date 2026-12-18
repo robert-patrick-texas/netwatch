@@ -89,12 +89,20 @@ func (s *Service) RevokeToken(ctx context.Context, id string) error {
 }
 
 // HandleStateChange opens/resolves incidents and enqueues notifications.
+// Paused monitors and active maintenance windows suppress open/notify
+// (measurements may still run under maintenance; alerts stay silent).
 func (s *Service) HandleStateChange(ctx context.Context, m domain.Monitor, prev, next domain.CheckState, msg string) error {
 	o, err := s.ops()
 	if err != nil {
 		return nil
 	}
 	now := time.Now().UTC()
+	if m.Paused {
+		return nil
+	}
+	if m.MaintenanceUntil != nil && m.MaintenanceUntil.After(now) {
+		return nil
+	}
 	if next == domain.StateDown || next == domain.StateDegraded {
 		if prev == next {
 			return nil

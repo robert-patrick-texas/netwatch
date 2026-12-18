@@ -63,8 +63,11 @@ func TestTokenAuthAndRedaction(t *testing.T) {
 }
 
 func TestSecretRedaction(t *testing.T) {
-	m := domain.RedactSecrets(map[string]string{"url": "http://x", "token": "secret", "topic": "t"})
-	if m["token"] != "***" || m["url"] != "http://x" {
+	m := domain.RedactSecrets(map[string]string{"url": "http://x/secret", "token": "secret", "topic": "t", "header": "X-Api-Key:abc"})
+	if m["token"] != "***" || m["url"] != "***" || m["header"] != "***" {
 		t.Fatalf("%v", m)
+	}
+	if m["topic"] != "t" {
+		t.Fatalf("topic should remain: %v", m)
 	}
 }

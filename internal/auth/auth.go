@@ -101,8 +101,9 @@ func (a *Auther) CreateToken(ctx context.Context, name string, role domain.Role)
 func (a *Auther) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
-		// Public status pages — no auth.
-		if strings.HasPrefix(path, "/api/v1/public/") || strings.HasPrefix(path, "/status/") {
+		// Public status pages and liveness — no auth.
+		if strings.HasPrefix(path, "/api/v1/public/") || strings.HasPrefix(path, "/status/") ||
+			path == "/api/v1/health" {
 			next.ServeHTTP(w, r)
 			return
 		}

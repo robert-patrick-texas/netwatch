@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"io/fs"
 	"net/http"
@@ -130,24 +131,57 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	staleAfter := 10 * time.Second
-	last := time.Now()
+	lastGood := time.Now()
+	staleSent := false
 	for {
 		select {
 		case <-r.Context().Done():
 			return
 		case <-ticker.C:
-			if time.Since(last) > staleAfter {
-				send("stale", map[string]any{"since": last.UTC()})
-			}
 			rows, err := s.Svc.ListStatus(r.Context())
 			if err != nil {
+				if !staleSent && time.Since(lastGood) > staleAfter {
+					send("stale", map[string]any{"since": lastGood.UTC(), "reason": "status_error"})
+					staleSent = true
+				}
 				send("error", map[string]string{"error": err.Error()})
 				continue
 			}
-			last = time.Now()
-			send("update", map[string]any{"at": last.UTC(), "rows": rows})
+			// Collector stall: no observation newer than staleAfter across monitors
+			// that are not paused (and not brand-new unknown).
+			if collectorStale(rows, staleAfter) {
+				if !staleSent {
+					send("stale", map[string]any{"since": lastGood.UTC(), "reason": "collector_stall"})
+					staleSent = true
+				}
+			} else {
+				staleSent = false
+				lastGood = time.Now()
+			}
+			send("update", map[string]any{"at": time.Now().UTC(), "rows": rows, "stale": staleSent})
 		}
 	}
+}
+
+func collectorStale(rows []app.StatusRow, after time.Duration) bool {
+	if len(rows) == 0 {
+		return false
+	}
+	now := time.Now().UTC()
+	active := 0
+	for _, r := range rows {
+		if r.Paused {
+			continue
+		}
+		active++
+		if r.LastAt.IsZero() {
+			continue // never observed — not a stall yet
+		}
+		if now.Sub(r.LastAt) <= after {
+			return false
+		}
+	}
+	return active > 0
 }
 
 func (s *Server) handleMonitors(w http.ResponseWriter, r *http.Request) {
@@ -536,16 +570,17 @@ func (s *Server) handlePublicStatusHTML(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	title := html.EscapeString(page.Title)
 	fmt.Fprintf(w, `<!DOCTYPE html><html><head><meta charset="utf-8"><title>%s</title>
 <style>body{font-family:system-ui;background:#0b1220;color:#e8eefc;margin:2rem}
 h1{font-size:1.6rem} .m{padding:.5rem 0;border-bottom:1px solid #243047}
 .ok{color:#3dd68c}.down{color:#ff6b6b}.deg{color:#ffd166}</style></head><body>
-<h1>%s</h1>`, page.Title, page.Title)
+<h1>%s</h1>`, title, title)
 	if page.Branding != "" {
-		fmt.Fprintf(w, `<p>%s</p>`, page.Branding)
+		fmt.Fprintf(w, `<p>%s</p>`, html.EscapeString(page.Branding))
 	}
 	if page.IncidentNote != "" {
-		fmt.Fprintf(w, `<p><em>%s</em></p>`, page.IncidentNote)
+		fmt.Fprintf(w, `<p><em>%s</em></p>`, html.EscapeString(page.IncidentNote))
 	}
 	for _, m := range page.Monitors {
 		cls := "ok"
@@ -554,7 +589,8 @@ h1{font-size:1.6rem} .m{padding:.5rem 0;border-bottom:1px solid #243047}
 		} else if m.State == domain.StateDegraded {
 			cls = "deg"
 		}
-		fmt.Fprintf(w, `<div class="m"><span class="%s">●</span> %s — %s</div>`, cls, m.Name, m.State)
+		fmt.Fprintf(w, `<div class="m"><span class="%s">●</span> %s — %s</div>`,
+			cls, html.EscapeString(m.Name), html.EscapeString(string(m.State)))
 	}
 	fmt.Fprint(w, `</body></html>`)
 }

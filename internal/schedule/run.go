@@ -131,7 +131,12 @@ func (s *Scheduler) persist(parent context.Context, m domain.Monitor, obs domain
 		prev, _ := s.Store.GetAlertState(writeCtx, m.ID)
 		st := domain.ApplyObservation(prev, obs, m.FailThreshold, m.RecoverThreshold)
 		_ = s.Store.PutAlertState(writeCtx, st)
+		// Always update local state counters; notify/incident suppressed under maint/pause in HandleStateChange.
 		if s.OnStateChange != nil && prev.State != st.State {
+			// Refresh monitor in case MaintenanceUntil/Paused changed mid-flight.
+			if latest, err := s.Store.GetMonitor(writeCtx, m.ID); err == nil {
+				m = latest
+			}
 			s.OnStateChange(writeCtx, m, prev.State, st.State, obs.Message)
 		}
 	}

@@ -5,6 +5,18 @@ const formMsg = document.getElementById("form-msg");
 
 const SYM = { healthy: "●", degraded: "◐", down: "■", unknown: "○", stale: "◌" };
 
+function authHeaders(extra) {
+  const h = Object.assign({}, extra || {});
+  const tok = localStorage.getItem("netwatch_token") || new URLSearchParams(location.search).get("token");
+  if (tok) h["Authorization"] = "Bearer " + tok;
+  return h;
+}
+function apiFetch(url, opts) {
+  opts = opts || {};
+  opts.headers = authHeaders(opts.headers);
+  return fetch(url, opts);
+}
+
 function fmtRTT(ns) {
   if (!ns) return "—";
   if (ns < 1e6) return (ns / 1e3).toFixed(0) + "µs";
@@ -48,10 +60,15 @@ function escapeHtml(s) {
 
 async function refresh() {
   try {
-    const [health, status] = await Promise.all([
-      fetch("/api/v1/health").then((r) => r.json()),
-      fetch("/api/v1/status").then((r) => r.json()),
+    const [health, statusRes] = await Promise.all([
+      apiFetch("/api/v1/health").then((r) => r.json()),
+      apiFetch("/api/v1/status"),
     ]);
+    if (statusRes.status === 401) {
+      metaEl.textContent = "unauthorized — set localStorage.netwatch_token or ?token=";
+      return;
+    }
+    const status = await statusRes.json();
     const deg = health.spool_degraded ? " · spool degraded" : "";
     metaEl.textContent = `probes ${health.probe_starts || 0} · workers ${health.active_workers || 0} · missed ${health.missed_work || 0}${deg} · ${new Date().toISOString()}`;
     render(status || []);
@@ -73,7 +90,7 @@ document.getElementById("add").addEventListener("submit", async (ev) => {
   };
   formMsg.hidden = false;
   try {
-    const res = await fetch("/api/v1/monitors", {
+    const res = await apiFetch("/api/v1/monitors", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -83,7 +100,7 @@ document.getElementById("add").addEventListener("submit", async (ev) => {
     formMsg.className = "msg";
     formMsg.textContent = "Added " + data.id + " — running check…";
     ev.target.reset();
-    await fetch("/api/v1/monitors/" + data.id + "/check", { method: "POST" });
+    await apiFetch("/api/v1/monitors/" + data.id + "/check", { method: "POST" });
     await refresh();
   } catch (e) {
     formMsg.className = "msg err";
@@ -96,7 +113,9 @@ refresh();
 // Prefer SSE with snapshot recovery; fall back to polling.
 (function connectSSE() {
   try {
-    const es = new EventSource("/api/v1/events");
+    const tok = localStorage.getItem("netwatch_token") || new URLSearchParams(location.search).get("token");
+    const esURL = tok ? "/api/v1/events?token=" + encodeURIComponent(tok) : "/api/v1/events";
+    const es = new EventSource(esURL);
     let stale = false;
     es.addEventListener("snapshot", (ev) => {
       stale = false;

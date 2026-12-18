@@ -31,14 +31,15 @@ func (p *DNSProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.O
 	}
 	resolver := p.Resolver
 	if server := spec.Params["server"]; server != "" {
+		addr := server
+		if !strings.Contains(addr, ":") {
+			addr = addr + ":53"
+		}
 		resolver = &net.Resolver{
 			PreferGo: true,
 			Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
 				d := net.Dialer{}
-				if !strings.Contains(server, ":") {
-					server = server + ":53"
-				}
-				return d.DialContext(ctx, "udp", server)
+				return d.DialContext(ctx, "udp", addr)
 			},
 		}
 	}

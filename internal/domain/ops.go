@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // Role controls API authorization.
 type Role string
@@ -119,11 +122,18 @@ func RedactSecrets(params map[string]string) map[string]string {
 }
 
 func containsSecretKey(k string) bool {
-	switch k {
+	lk := strings.ToLower(k)
+	switch lk {
 	case "password", "token", "secret", "api_key", "authorization", "auth",
-		"webhook_url", "smtp_password", "bot_token", "access_token":
+		"webhook_url", "smtp_password", "bot_token", "access_token",
+		"url", "header", "headers", "body":
 		return true
 	default:
+		// Heuristic: keys that look like credentials.
+		if strings.Contains(lk, "token") || strings.Contains(lk, "secret") ||
+			strings.Contains(lk, "password") || strings.Contains(lk, "api_key") {
+			return true
+		}
 		return false
 	}
 }

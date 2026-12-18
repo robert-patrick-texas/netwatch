@@ -49,7 +49,7 @@ func Run(args []string) int {
 	}
 
 	if !auth.IsLoopbackAddr(*httpAddr) && !*requireAuth {
-		log.Warn("non-loopback HTTP bind without --require-auth; remote clients are unauthenticated until tokens exist",
+		log.Warn("non-loopback HTTP bind: remote clients need a Bearer token once any token exists; use --require-auth to require tokens immediately",
 			"http", *httpAddr)
 	}
 
