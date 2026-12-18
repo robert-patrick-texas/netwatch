@@ -310,14 +310,23 @@ func (s *Service) RunRetention(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// Compact only 15m windows that still have 1m children (data-driven).
-	// Survives multi-day downtime without scanning empty slots; idempotent overwrite.
+	// Compact completed 15m windows that have 1m children and no 15m bucket yet.
+	// Data-driven (survives multi-day downtime); skips already-compacted windows
+	// so hourly cost is proportional to new completed slots, not the full 30d span.
 	curStart, _ := rollup.Align15m(now)
 	from := now.Add(-domain.Bucket1mRetain)
 	for _, m := range mons {
 		ones, err := p.ListBuckets(ctx, m.ID, domain.Bucket1m, from, curStart)
 		if err != nil {
 			continue
+		}
+		fifteens, err := p.ListBuckets(ctx, m.ID, domain.Bucket15m, from, curStart)
+		if err != nil {
+			continue
+		}
+		have15 := map[int64]struct{}{}
+		for _, b := range fifteens {
+			have15[b.Start.Unix()] = struct{}{}
 		}
 		seen := map[int64]struct{}{}
 		for _, b := range ones {
@@ -330,6 +339,9 @@ func (s *Service) RunRetention(ctx context.Context) error {
 				continue
 			}
 			seen[key] = struct{}{}
+			if _, ok := have15[key]; ok {
+				continue // already compacted
+			}
 			_ = p.Compact15m(ctx, m.ID, start)
 		}
 	}

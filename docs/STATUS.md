@@ -35,7 +35,7 @@
 - Availability reads at most 10k observations
 - Coarse log2 midpoint percentiles; tiny tier float epsilon edge cases
 - `Reclaim` does not fsync before rename
-- Compact15m still rewrites existing 15m buckets when 1m children remain (cheap; idempotent)
+- Compact15m only runs for completed windows missing a 15m bucket (skips already compacted)
 
 ## Unproven durability (do not claim)
 
