@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -16,6 +18,8 @@ import (
 // Postgres implements Store with the same behavior as SQLite.
 type Postgres struct {
 	db *sql.DB
+	// rollMu serializes the read-merge-write of latency buckets in this process.
+	rollMu sync.Mutex
 }
 
 // OpenPostgres opens a PostgreSQL database (e.g. postgres://netwatch:netwatch@127.0.0.1:5432/netwatch?sslmode=disable).
@@ -70,6 +74,7 @@ CREATE TABLE IF NOT EXISTS latency_buckets (
   hist TEXT, sample_count BIGINT,
   PRIMARY KEY (monitor_id, kind, start_at)
 );
+CREATE INDEX IF NOT EXISTS idx_buckets_kind_start ON latency_buckets(kind, start_at);
 CREATE TABLE IF NOT EXISTS api_tokens (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, hash TEXT NOT NULL UNIQUE,
   created_at TIMESTAMPTZ, revoked_at TIMESTAMPTZ, last_used_at TIMESTAMPTZ
@@ -186,7 +191,7 @@ func scanMonitorPG(row interface{ Scan(dest ...any) error }) (domain.Monitor, er
 }
 
 func (p *Postgres) ListMonitors(ctx context.Context) ([]domain.Monitor, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT id,endpoint_id,primary_group_id,display_groups,name,type,params,interval_ns,timeout_ns,spread_n,fail_threshold,recover_threshold,paused,maintenance_until,tags,created_at,updated_at FROM monitors`)
+	rows, err := p.db.QueryContext(ctx, `SELECT id,endpoint_id,primary_group_id,display_groups,name,type,params,interval_ns,timeout_ns,spread_n,fail_threshold,recover_threshold,paused,maintenance_until,tags,created_at,updated_at FROM monitors ORDER BY id COLLATE "C"`)
 	if err != nil {
 		return nil, err
 	}
@@ -203,7 +208,7 @@ func (p *Postgres) ListMonitors(ctx context.Context) ([]domain.Monitor, error) {
 }
 
 func (p *Postgres) ListGroups(ctx context.Context) ([]domain.Group, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT id,parent_id,name,interval_ns,tags FROM groups`)
+	rows, err := p.db.QueryContext(ctx, `SELECT id,parent_id,name,interval_ns,tags FROM groups ORDER BY id COLLATE "C"`)
 	if err != nil {
 		return nil, err
 	}
@@ -233,7 +238,7 @@ func (p *Postgres) ListGroups(ctx context.Context) ([]domain.Group, error) {
 }
 
 func (p *Postgres) ListEndpoints(ctx context.Context) ([]domain.Endpoint, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT id,host_id,name,target,ip_family,created_at,updated_at FROM endpoints`)
+	rows, err := p.db.QueryContext(ctx, `SELECT id,host_id,name,target,ip_family,created_at,updated_at FROM endpoints ORDER BY id COLLATE "C"`)
 	if err != nil {
 		return nil, err
 	}
@@ -256,7 +261,7 @@ func (p *Postgres) ListEndpoints(ctx context.Context) ([]domain.Endpoint, error)
 }
 
 func (p *Postgres) ListHosts(ctx context.Context) ([]domain.Host, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT id,name,tags,created_at,updated_at FROM hosts`)
+	rows, err := p.db.QueryContext(ctx, `SELECT id,name,tags,created_at,updated_at FROM hosts ORDER BY id COLLATE "C"`)
 	if err != nil {
 		return nil, err
 	}
@@ -294,8 +299,14 @@ func (p *Postgres) GetEndpoint(ctx context.Context, id domain.EndpointID) (domai
 }
 
 func (p *Postgres) ApplyObservation(ctx context.Context, obs domain.Observation) error {
+	_, err := insertObservationPG(ctx, p.db, obs)
+	return err
+}
+
+// insertObservationPG inserts obs and reports whether it was new.
+func insertObservationPG(ctx context.Context, q queryer, obs domain.Observation) (bool, error) {
 	rtts, _ := json.Marshal(obs.RTTsNs)
-	_, err := p.db.ExecContext(ctx, `INSERT INTO observations(
+	res, err := q.ExecContext(ctx, `INSERT INTO observations(
 id,monitor_id,scheduled_at,started_at,finished_at,elapsed_ns,outcome,message,sent,ok,timeouts,never_attempted,rtts_ns,jitter_ns,http_status,resolved_ip,collector_self)
 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
 ON CONFLICT(id) DO NOTHING`,
@@ -304,7 +315,11 @@ ON CONFLICT(id) DO NOTHING`,
 		obs.ElapsedNs, string(obs.Outcome), obs.Message,
 		obs.Sent, obs.OK, obs.Timeouts, obs.NeverAttempted, string(rtts), obs.JitterNs,
 		obs.HTTPStatus, obs.ResolvedIP, obs.CollectorSelf)
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 func (p *Postgres) ListObservations(ctx context.Context, monitorID domain.MonitorID, limit int) ([]domain.Observation, error) {
@@ -312,7 +327,7 @@ func (p *Postgres) ListObservations(ctx context.Context, monitorID domain.Monito
 		limit = 50
 	}
 	rows, err := p.db.QueryContext(ctx, `SELECT id,monitor_id,scheduled_at,started_at,finished_at,elapsed_ns,outcome,message,sent,ok,timeouts,never_attempted,rtts_ns,COALESCE(jitter_ns,0),http_status,resolved_ip,collector_self
-FROM observations WHERE monitor_id=$1 ORDER BY finished_at DESC LIMIT $2`, string(monitorID), limit)
+FROM observations WHERE monitor_id=$1 ORDER BY finished_at DESC, id COLLATE "C" DESC LIMIT $2`, string(monitorID), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -403,13 +418,75 @@ func (p *Postgres) SetMaintenance(ctx context.Context, id domain.MonitorID, unti
 	return nil
 }
 
+// MergeRollup adds b to the stored bucket with the same monitor, kind and start.
+// For a 1m bucket whose 15m window is already compacted, it adds b to that
+// 15m bucket too. Both writes are one transaction.
 func (p *Postgres) MergeRollup(ctx context.Context, b domain.LatencyBucket) error {
-	existing, err := p.getBucket(ctx, b.MonitorID, b.Kind, b.Start)
-	if err == nil {
-		b = rollup.MergeBuckets(existing, b)
+	p.rollMu.Lock()
+	defer p.rollMu.Unlock()
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
+	defer func() { _ = tx.Rollback() }()
+	if err := mergeWithWindowPG(ctx, tx, b); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ApplyObservationRollup stores obs and, only when obs is new, merges b as
+// MergeRollup does, in one transaction. It reports whether obs was new.
+func (p *Postgres) ApplyObservationRollup(ctx context.Context, obs domain.Observation, b domain.LatencyBucket) (bool, error) {
+	p.rollMu.Lock()
+	defer p.rollMu.Unlock()
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	inserted, err := insertObservationPG(ctx, tx, obs)
+	if err != nil || !inserted {
+		return false, err
+	}
+	if err := mergeWithWindowPG(ctx, tx, b); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
+// mergeWithWindowPG merges b, and for a 1m bucket also its compacted 15m window.
+func mergeWithWindowPG(ctx context.Context, q queryer, b domain.LatencyBucket) error {
+	if err := mergeBucketPG(ctx, q, b, false); err != nil {
+		return err
+	}
+	if b.Kind != domain.Bucket1m {
+		return nil
+	}
+	delta := b
+	delta.Kind = domain.Bucket15m
+	delta.Start, delta.End = rollup.Align15m(b.Start)
+	return mergeBucketPG(ctx, q, delta, true)
+}
+
+func mergeBucketPG(ctx context.Context, q queryer, b domain.LatencyBucket, onlyExisting bool) error {
+	existing, err := getBucketPG(ctx, q, b.MonitorID, b.Kind, b.Start)
+	switch {
+	case err == nil:
+		b = rollup.MergeBuckets(existing, b)
+	case errors.Is(err, sql.ErrNoRows):
+		if onlyExisting {
+			return nil
+		}
+	default:
+		return err
+	}
+	return putBucketPG(ctx, q, b)
+}
+
+func putBucketPG(ctx context.Context, q queryer, b domain.LatencyBucket) error {
 	hist, _ := json.Marshal(b.Hist)
-	_, err = p.db.ExecContext(ctx, `INSERT INTO latency_buckets(
+	_, err := q.ExecContext(ctx, `INSERT INTO latency_buckets(
 monitor_id,kind,start_at,end_at,sent,ok,lost,sum_rtt_ns,min_rtt_ns,max_rtt_ns,hist,sample_count)
 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
 ON CONFLICT(monitor_id,kind,start_at) DO UPDATE SET
@@ -421,8 +498,8 @@ end_at=EXCLUDED.end_at`,
 	return err
 }
 
-func (p *Postgres) getBucket(ctx context.Context, id domain.MonitorID, kind domain.BucketKind, start time.Time) (domain.LatencyBucket, error) {
-	row := p.db.QueryRowContext(ctx, `SELECT monitor_id,kind,start_at,end_at,sent,ok,lost,sum_rtt_ns,min_rtt_ns,max_rtt_ns,hist,sample_count
+func getBucketPG(ctx context.Context, q queryer, id domain.MonitorID, kind domain.BucketKind, start time.Time) (domain.LatencyBucket, error) {
+	row := q.QueryRowContext(ctx, `SELECT monitor_id,kind,start_at,end_at,sent,ok,lost,sum_rtt_ns,min_rtt_ns,max_rtt_ns,hist,sample_count
 FROM latency_buckets WHERE monitor_id=$1 AND kind=$2 AND start_at=$3`, string(id), string(kind), start.UTC())
 	return scanBucketPG(row)
 }
@@ -466,8 +543,12 @@ FROM latency_buckets WHERE monitor_id=$1 AND kind=$2 AND start_at>=$3 AND start_
 }
 
 // PurgeRetention deletes old raw observations and buckets past retention windows.
+// Before it deletes 1m buckets, it builds any missing 15m bucket from them.
 func (p *Postgres) PurgeRetention(ctx context.Context, now time.Time) error {
 	if _, err := p.db.ExecContext(ctx, `DELETE FROM observations WHERE finished_at < $1`, now.Add(-domain.RawRetention).UTC()); err != nil {
+		return err
+	}
+	if err := p.compactBeforePurge(ctx, now.Add(-domain.Bucket1mRetain)); err != nil {
 		return err
 	}
 	if _, err := p.db.ExecContext(ctx, `DELETE FROM latency_buckets WHERE kind=$1 AND start_at < $2`,
@@ -479,23 +560,56 @@ func (p *Postgres) PurgeRetention(ctx context.Context, now time.Time) error {
 	return err
 }
 
+// compactBeforePurge builds the missing 15m bucket of each window that has
+// 1m buckets older than cut.
+func (p *Postgres) compactBeforePurge(ctx context.Context, cut time.Time) error {
+	rows, err := p.db.QueryContext(ctx, `SELECT DISTINCT monitor_id, start_at FROM latency_buckets WHERE kind=$1 AND start_at < $2`,
+		string(domain.Bucket1m), cut.UTC())
+	if err != nil {
+		return err
+	}
+	var wins []window
+	seen := map[window]bool{}
+	for rows.Next() {
+		var mid string
+		var start time.Time
+		if err := rows.Scan(&mid, &start); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		w := window{domain.MonitorID(mid), alignStart15(start)}
+		if !seen[w] {
+			seen[w] = true
+			wins = append(wins, w)
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, w := range wins {
+		_, err := getBucketPG(ctx, p.db, w.id, domain.Bucket15m, w.start)
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err := p.Compact15m(ctx, w.id, w.start); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // PutRollup overwrites a latency bucket (used by Compact15m so re-runs are idempotent).
 func (p *Postgres) PutRollup(ctx context.Context, b domain.LatencyBucket) error {
-	hist, _ := json.Marshal(b.Hist)
-	_, err := p.db.ExecContext(ctx, `INSERT INTO latency_buckets(
-monitor_id,kind,start_at,end_at,sent,ok,lost,sum_rtt_ns,min_rtt_ns,max_rtt_ns,hist,sample_count)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-ON CONFLICT(monitor_id,kind,start_at) DO UPDATE SET
-sent=EXCLUDED.sent, ok=EXCLUDED.ok, lost=EXCLUDED.lost, sum_rtt_ns=EXCLUDED.sum_rtt_ns,
-min_rtt_ns=EXCLUDED.min_rtt_ns, max_rtt_ns=EXCLUDED.max_rtt_ns, hist=EXCLUDED.hist, sample_count=EXCLUDED.sample_count,
-end_at=EXCLUDED.end_at`,
-		string(b.MonitorID), string(b.Kind), b.Start.UTC(), b.End.UTC(),
-		b.Sent, b.OK, b.Lost, b.SumRTTNs, b.MinRTTNs, b.MaxRTTNs, string(hist), b.SampleCount)
-	return err
+	return putBucketPG(ctx, p.db, b)
 }
 
 // Compact15m rebuilds the 15m bucket from 1m children (overwrite, not merge — idempotent).
 func (p *Postgres) Compact15m(ctx context.Context, id domain.MonitorID, t time.Time) error {
+	p.rollMu.Lock()
+	defer p.rollMu.Unlock()
 	start, end := rollup.Align15m(t)
 	ones, err := p.ListBuckets(ctx, id, domain.Bucket1m, start, end)
 	if err != nil {

@@ -10,7 +10,7 @@ import (
 )
 
 func (p *Postgres) ListTokens(ctx context.Context) ([]domain.APIToken, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT id,name,role,hash,created_at,revoked_at,last_used_at FROM api_tokens ORDER BY created_at`)
+	rows, err := p.db.QueryContext(ctx, `SELECT id,name,role,hash,created_at,revoked_at,last_used_at FROM api_tokens ORDER BY created_at, id COLLATE "C"`)
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +100,7 @@ func (p *Postgres) ResolveIncident(ctx context.Context, id string, at time.Time)
 
 func (p *Postgres) ListOpenIncidents(ctx context.Context) ([]domain.Incident, error) {
 	rows, err := p.db.QueryContext(ctx, `SELECT id,monitor_id,opened_at,resolved_at,state,message,dedup_key
-FROM incidents WHERE resolved_at IS NULL ORDER BY opened_at`)
+FROM incidents WHERE resolved_at IS NULL ORDER BY opened_at, id COLLATE "C"`)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +113,7 @@ func (p *Postgres) ListIncidents(ctx context.Context, monitorID domain.MonitorID
 		limit = 50
 	}
 	rows, err := p.db.QueryContext(ctx, `SELECT id,monitor_id,opened_at,resolved_at,state,message,dedup_key
-FROM incidents WHERE monitor_id=$1 ORDER BY opened_at DESC LIMIT $2`, string(monitorID), limit)
+FROM incidents WHERE monitor_id=$1 ORDER BY opened_at DESC, id COLLATE "C" DESC LIMIT $2`, string(monitorID), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +123,7 @@ FROM incidents WHERE monitor_id=$1 ORDER BY opened_at DESC LIMIT $2`, string(mon
 
 func (p *Postgres) FindOpenIncident(ctx context.Context, monitorID domain.MonitorID) (domain.Incident, error) {
 	row := p.db.QueryRowContext(ctx, `SELECT id,monitor_id,opened_at,resolved_at,state,message,dedup_key
-FROM incidents WHERE monitor_id=$1 AND resolved_at IS NULL ORDER BY opened_at DESC LIMIT 1`, string(monitorID))
+FROM incidents WHERE monitor_id=$1 AND resolved_at IS NULL ORDER BY opened_at DESC, id COLLATE "C" DESC LIMIT 1`, string(monitorID))
 	return scanIncidentPG(row)
 }
 
@@ -166,7 +166,7 @@ ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name, type=EXCLUDED.type, params=EXC
 }
 
 func (p *Postgres) ListNotifyChannels(ctx context.Context) ([]domain.NotifyChannel, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT id,name,type,params,enabled,created_at FROM notify_channels ORDER BY name`)
+	rows, err := p.db.QueryContext(ctx, `SELECT id,name,type,params,enabled,created_at FROM notify_channels ORDER BY name COLLATE "C", id COLLATE "C"`)
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +212,7 @@ func (p *Postgres) ListDueOutbox(ctx context.Context, now time.Time, limit int) 
 		limit = 50
 	}
 	rows, err := p.db.QueryContext(ctx, `SELECT id,channel_id,incident_id,payload,attempts,next_attempt,last_error,delivered_at,created_at
-FROM notify_outbox WHERE delivered_at IS NULL AND dead_lettered_at IS NULL AND next_attempt<=$1 ORDER BY next_attempt LIMIT $2`, now.UTC(), limit)
+FROM notify_outbox WHERE delivered_at IS NULL AND dead_lettered_at IS NULL AND next_attempt<=$1 ORDER BY next_attempt, id COLLATE "C" LIMIT $2`, now.UTC(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -278,7 +278,7 @@ FROM status_pages WHERE slug=$1`, slug)
 
 func (p *Postgres) ListStatusPages(ctx context.Context) ([]domain.StatusPage, error) {
 	rows, err := p.db.QueryContext(ctx, `SELECT id,slug,title,public,branding,incident_note,monitor_ids,created_at,updated_at
-FROM status_pages ORDER BY slug`)
+FROM status_pages ORDER BY slug COLLATE "C"`)
 	if err != nil {
 		return nil, err
 	}

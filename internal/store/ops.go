@@ -49,7 +49,7 @@ func monitorIDsJSON(ids []domain.MonitorID) string {
 // --- tokens ---
 
 func (s *SQLite) ListTokens(ctx context.Context) ([]domain.APIToken, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,role,hash,created_at,revoked_at,last_used_at FROM api_tokens ORDER BY created_at`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,role,hash,created_at,revoked_at,last_used_at FROM api_tokens ORDER BY created_at, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +71,7 @@ VALUES(?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET name=excluded.name, role=excluded.role, hash=excluded.hash,
 revoked_at=excluded.revoked_at, last_used_at=excluded.last_used_at`,
 		t.ID, t.Name, string(t.Role), t.Hash,
-		t.CreatedAt.UTC().Format(time.RFC3339Nano), nullTime(t.RevokedAt), nullTime(t.LastUsed))
+		t.CreatedAt.UTC().Format(sqlTimeFormat), nullTime(t.RevokedAt), nullTime(t.LastUsed))
 	return err
 }
 
@@ -81,7 +81,7 @@ func (s *SQLite) GetTokenByHash(ctx context.Context, hash string) (domain.APITok
 }
 
 func (s *SQLite) RevokeToken(ctx context.Context, id string) error {
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := time.Now().UTC().Format(sqlTimeFormat)
 	res, err := s.db.ExecContext(ctx, `UPDATE api_tokens SET revoked_at=? WHERE id=? AND revoked_at IS NULL`, now, id)
 	if err != nil {
 		return err
@@ -94,7 +94,7 @@ func (s *SQLite) RevokeToken(ctx context.Context, id string) error {
 }
 
 func (s *SQLite) TouchToken(ctx context.Context, id string, at time.Time) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE api_tokens SET last_used_at=? WHERE id=?`, at.UTC().Format(time.RFC3339Nano), id)
+	_, err := s.db.ExecContext(ctx, `UPDATE api_tokens SET last_used_at=? WHERE id=?`, at.UTC().Format(sqlTimeFormat), id)
 	return err
 }
 
@@ -122,7 +122,7 @@ func nullTime(t *time.Time) any {
 	if t == nil {
 		return nil
 	}
-	return t.UTC().Format(time.RFC3339Nano)
+	return t.UTC().Format(sqlTimeFormat)
 }
 
 // --- incidents ---
@@ -130,20 +130,20 @@ func nullTime(t *time.Time) any {
 func (s *SQLite) OpenIncident(ctx context.Context, inc domain.Incident) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO incidents(id,monitor_id,opened_at,resolved_at,state,message,dedup_key)
 VALUES(?,?,?,?,?,?,?)`,
-		inc.ID, string(inc.MonitorID), inc.OpenedAt.UTC().Format(time.RFC3339Nano), nullTime(inc.ResolvedAt),
+		inc.ID, string(inc.MonitorID), inc.OpenedAt.UTC().Format(sqlTimeFormat), nullTime(inc.ResolvedAt),
 		string(inc.State), inc.Message, inc.DedupKey)
 	return err
 }
 
 func (s *SQLite) ResolveIncident(ctx context.Context, id string, at time.Time) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE incidents SET resolved_at=? WHERE id=? AND resolved_at IS NULL`,
-		at.UTC().Format(time.RFC3339Nano), id)
+		at.UTC().Format(sqlTimeFormat), id)
 	return err
 }
 
 func (s *SQLite) ListOpenIncidents(ctx context.Context) ([]domain.Incident, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id,monitor_id,opened_at,resolved_at,state,message,dedup_key
-FROM incidents WHERE resolved_at IS NULL ORDER BY opened_at`)
+FROM incidents WHERE resolved_at IS NULL ORDER BY opened_at, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -156,7 +156,7 @@ func (s *SQLite) ListIncidents(ctx context.Context, monitorID domain.MonitorID, 
 		limit = 50
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id,monitor_id,opened_at,resolved_at,state,message,dedup_key
-FROM incidents WHERE monitor_id=? ORDER BY opened_at DESC LIMIT ?`, string(monitorID), limit)
+FROM incidents WHERE monitor_id=? ORDER BY opened_at DESC, id DESC LIMIT ?`, string(monitorID), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +166,7 @@ FROM incidents WHERE monitor_id=? ORDER BY opened_at DESC LIMIT ?`, string(monit
 
 func (s *SQLite) FindOpenIncident(ctx context.Context, monitorID domain.MonitorID) (domain.Incident, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT id,monitor_id,opened_at,resolved_at,state,message,dedup_key
-FROM incidents WHERE monitor_id=? AND resolved_at IS NULL ORDER BY opened_at DESC LIMIT 1`, string(monitorID))
+FROM incidents WHERE monitor_id=? AND resolved_at IS NULL ORDER BY opened_at DESC, id DESC LIMIT 1`, string(monitorID))
 	return scanIncidentSQLite(row)
 }
 
@@ -209,12 +209,12 @@ func (s *SQLite) UpsertNotifyChannel(ctx context.Context, ch domain.NotifyChanne
 	_, err := s.db.ExecContext(ctx, `INSERT INTO notify_channels(id,name,type,params,enabled,created_at)
 VALUES(?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type, params=excluded.params, enabled=excluded.enabled`,
-		ch.ID, ch.Name, ch.Type, paramsJSON(ch.Params), en, ch.CreatedAt.UTC().Format(time.RFC3339Nano))
+		ch.ID, ch.Name, ch.Type, paramsJSON(ch.Params), en, ch.CreatedAt.UTC().Format(sqlTimeFormat))
 	return err
 }
 
 func (s *SQLite) ListNotifyChannels(ctx context.Context) ([]domain.NotifyChannel, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,type,params,enabled,created_at FROM notify_channels ORDER BY name`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,type,params,enabled,created_at FROM notify_channels ORDER BY name, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -254,8 +254,8 @@ func (s *SQLite) EnqueueOutbox(ctx context.Context, item domain.NotifyOutboxItem
 	_, err := s.db.ExecContext(ctx, `INSERT INTO notify_outbox(id,channel_id,incident_id,payload,attempts,next_attempt,last_error,delivered_at,created_at)
 VALUES(?,?,?,?,?,?,?,?,?)`,
 		item.ID, item.ChannelID, item.IncidentID, item.Payload, item.Attempts,
-		item.NextAttempt.UTC().Format(time.RFC3339Nano), item.LastError, nullTime(item.DeliveredAt),
-		item.CreatedAt.UTC().Format(time.RFC3339Nano))
+		item.NextAttempt.UTC().Format(sqlTimeFormat), item.LastError, nullTime(item.DeliveredAt),
+		item.CreatedAt.UTC().Format(sqlTimeFormat))
 	return err
 }
 
@@ -264,8 +264,8 @@ func (s *SQLite) ListDueOutbox(ctx context.Context, now time.Time, limit int) ([
 		limit = 50
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id,channel_id,incident_id,payload,attempts,next_attempt,last_error,delivered_at,created_at
-FROM notify_outbox WHERE delivered_at IS NULL AND (dead_lettered_at IS NULL OR dead_lettered_at='') AND next_attempt<=? ORDER BY next_attempt LIMIT ?`,
-		now.UTC().Format(time.RFC3339Nano), limit)
+FROM notify_outbox WHERE delivered_at IS NULL AND (dead_lettered_at IS NULL OR dead_lettered_at='') AND next_attempt<=? ORDER BY next_attempt, id LIMIT ?`,
+		now.UTC().Format(sqlTimeFormat), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -282,19 +282,19 @@ FROM notify_outbox WHERE delivered_at IS NULL AND (dead_lettered_at IS NULL OR d
 }
 
 func (s *SQLite) MarkOutboxDelivered(ctx context.Context, id string, at time.Time) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE notify_outbox SET delivered_at=? WHERE id=?`, at.UTC().Format(time.RFC3339Nano), id)
+	_, err := s.db.ExecContext(ctx, `UPDATE notify_outbox SET delivered_at=? WHERE id=?`, at.UTC().Format(sqlTimeFormat), id)
 	return err
 }
 
 func (s *SQLite) MarkOutboxRetry(ctx context.Context, id string, attempts int, next time.Time, lastErr string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE notify_outbox SET attempts=?, next_attempt=?, last_error=? WHERE id=?`,
-		attempts, next.UTC().Format(time.RFC3339Nano), lastErr, id)
+		attempts, next.UTC().Format(sqlTimeFormat), lastErr, id)
 	return err
 }
 
 func (s *SQLite) MarkOutboxDeadLetter(ctx context.Context, id string, at time.Time, lastErr string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE notify_outbox SET dead_lettered_at=?, last_error=?, attempts=attempts WHERE id=?`,
-		at.UTC().Format(time.RFC3339Nano), lastErr, id)
+		at.UTC().Format(sqlTimeFormat), lastErr, id)
 	return err
 }
 
@@ -326,7 +326,7 @@ VALUES(?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET slug=excluded.slug, title=excluded.title, public=excluded.public,
 branding=excluded.branding, incident_note=excluded.incident_note, monitor_ids=excluded.monitor_ids, updated_at=excluded.updated_at`,
 		sp.ID, sp.Slug, sp.Title, pub, sp.Branding, sp.IncidentNote, monitorIDsJSON(sp.MonitorIDs),
-		sp.CreatedAt.UTC().Format(time.RFC3339Nano), sp.UpdatedAt.UTC().Format(time.RFC3339Nano))
+		sp.CreatedAt.UTC().Format(sqlTimeFormat), sp.UpdatedAt.UTC().Format(sqlTimeFormat))
 	return err
 }
 
@@ -376,7 +376,7 @@ func scanStatusPageSQLite(row interface{ Scan(dest ...any) error }) (domain.Stat
 // ClearExpiredMaintenance clears maintenance_until when past now; returns affected monitor IDs.
 func (s *SQLite) ClearExpiredMaintenance(ctx context.Context, now time.Time) ([]domain.MonitorID, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id FROM monitors WHERE maintenance_until IS NOT NULL AND maintenance_until<>'' AND maintenance_until<?`,
-		now.UTC().Format(time.RFC3339Nano))
+		now.UTC().Format(sqlTimeFormat))
 	if err != nil {
 		return nil, err
 	}
@@ -394,6 +394,6 @@ func (s *SQLite) ClearExpiredMaintenance(ctx context.Context, now time.Time) ([]
 		return nil, nil
 	}
 	_, err = s.db.ExecContext(ctx, `UPDATE monitors SET maintenance_until=NULL, updated_at=? WHERE maintenance_until IS NOT NULL AND maintenance_until<>'' AND maintenance_until<?`,
-		now.UTC().Format(time.RFC3339Nano), now.UTC().Format(time.RFC3339Nano))
+		now.UTC().Format(sqlTimeFormat), now.UTC().Format(sqlTimeFormat))
 	return ids, err
 }

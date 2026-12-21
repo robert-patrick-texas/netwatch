@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -15,6 +16,35 @@ import (
 // SQLite implements Store.
 type SQLite struct {
 	db *sql.DB
+	// rollMu serializes the read-merge-write of latency buckets.
+	rollMu sync.Mutex
+}
+
+// sqlTimeFormat is the text form of every time the SQLite backend stores.
+// The width is fixed, so text order is time order, as in PostgreSQL.
+// RFC3339Nano drops trailing zeros: "12:00:00.5Z" then sorts before "12:00:00Z".
+const sqlTimeFormat = "2006-01-02T15:04:05.000000000Z07:00"
+
+// sqliteSchemaVersion is kept in PRAGMA user_version.
+// Version 1 rewrote the stored times in sqlTimeFormat.
+const sqliteSchemaVersion = 1
+
+// sqliteTimeColumns lists every column that holds a time as text.
+var sqliteTimeColumns = []struct {
+	table string
+	cols  []string
+}{
+	{"hosts", []string{"created_at", "updated_at"}},
+	{"endpoints", []string{"created_at", "updated_at"}},
+	{"monitors", []string{"maintenance_until", "created_at", "updated_at"}},
+	{"observations", []string{"scheduled_at", "started_at", "finished_at"}},
+	{"alert_state", []string{"last_at", "updated_at"}},
+	{"latency_buckets", []string{"start_at", "end_at"}},
+	{"api_tokens", []string{"created_at", "revoked_at", "last_used_at"}},
+	{"incidents", []string{"opened_at", "resolved_at"}},
+	{"notify_channels", []string{"created_at"}},
+	{"notify_outbox", []string{"next_attempt", "delivered_at", "created_at", "dead_lettered_at"}},
+	{"status_pages", []string{"created_at", "updated_at"}},
 }
 
 func OpenSQLite(path string) (*SQLite, error) {
@@ -89,7 +119,8 @@ CREATE TABLE IF NOT EXISTS notify_channels (
 );
 CREATE TABLE IF NOT EXISTS notify_outbox (
   id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, incident_id TEXT, payload TEXT,
-  attempts INTEGER, next_attempt TEXT, last_error TEXT, delivered_at TEXT, created_at TEXT
+  attempts INTEGER, next_attempt TEXT, last_error TEXT, delivered_at TEXT, created_at TEXT,
+  dead_lettered_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_outbox_due ON notify_outbox(delivered_at, next_attempt);
 CREATE TABLE IF NOT EXISTS status_pages (
@@ -100,10 +131,61 @@ CREATE TABLE IF NOT EXISTS status_pages (
 	if err != nil {
 		return err
 	}
-	// Best-effort additive columns for upgrades.
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE observations ADD COLUMN jitter_ns INTEGER DEFAULT 0`)
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE notify_outbox ADD COLUMN dead_lettered_at TEXT`)
+	// Additive columns for databases made by older versions.
+	if err := s.addColumnIfMissing(ctx, "observations", "jitter_ns", "INTEGER DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.addColumnIfMissing(ctx, "notify_outbox", "dead_lettered_at", "TEXT"); err != nil {
+		return err
+	}
+	return s.migrateTimes(ctx)
+}
+
+func (s *SQLite) addColumnIfMissing(ctx context.Context, table, col, decl string) error {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info(?) WHERE name=?`, table, col).Scan(&n); err != nil {
+		return fmt.Errorf("sqlite: inspect %s: %w", table, err)
+	}
+	if n > 0 {
+		return nil
+	}
+	if _, err := s.db.ExecContext(ctx, `ALTER TABLE `+table+` ADD COLUMN `+col+` `+decl); err != nil {
+		return fmt.Errorf("sqlite: add %s.%s: %w", table, col, err)
+	}
 	return nil
+}
+
+// migrateTimes rewrites times stored by older versions (RFC3339Nano, which drops
+// trailing zeros) in sqlTimeFormat, once, then records the schema version.
+func (s *SQLite) migrateTimes(ctx context.Context) error {
+	var v int
+	if err := s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&v); err != nil {
+		return fmt.Errorf("sqlite: read user_version: %w", err)
+	}
+	if v >= sqliteSchemaVersion {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, tc := range sqliteTimeColumns {
+		for _, c := range tc.cols {
+			// "2006-01-02T15:04:05Z" (20 chars) up to 8 fraction digits (29 chars).
+			q := `UPDATE ` + tc.table + ` SET ` + c + ` = CASE WHEN substr(` + c + `,20,1)='.'
+ THEN substr(` + c + `,1,20) || substr(substr(` + c + `,21,length(` + c + `)-21) || '000000000',1,9) || 'Z'
+ ELSE substr(` + c + `,1,19) || '.000000000Z' END
+WHERE length(` + c + `) BETWEEN 20 AND 29 AND substr(` + c + `,-1)='Z' AND substr(` + c + `,11,1)='T'`
+			if _, err := tx.ExecContext(ctx, q); err != nil {
+				return fmt.Errorf("sqlite: migrate %s.%s: %w", tc.table, c, err)
+			}
+		}
+	}
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, sqliteSchemaVersion)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func tagsJSON(tags []string) string {
@@ -123,7 +205,7 @@ func parseTags(s string) []string {
 func (s *SQLite) UpsertHost(ctx context.Context, h domain.Host) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO hosts(id,name,tags,created_at,updated_at) VALUES(?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET name=excluded.name, tags=excluded.tags, updated_at=excluded.updated_at`,
-		string(h.ID), h.Name, tagsJSON(h.Tags), h.CreatedAt.UTC().Format(time.RFC3339Nano), h.UpdatedAt.UTC().Format(time.RFC3339Nano))
+		string(h.ID), h.Name, tagsJSON(h.Tags), h.CreatedAt.UTC().Format(sqlTimeFormat), h.UpdatedAt.UTC().Format(sqlTimeFormat))
 	return err
 }
 
@@ -131,7 +213,7 @@ func (s *SQLite) UpsertEndpoint(ctx context.Context, e domain.Endpoint) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO endpoints(id,host_id,name,target,ip_family,created_at,updated_at) VALUES(?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET name=excluded.name, target=excluded.target, ip_family=excluded.ip_family, updated_at=excluded.updated_at`,
 		string(e.ID), string(e.HostID), e.Name, e.Target, string(e.IPFamily),
-		e.CreatedAt.UTC().Format(time.RFC3339Nano), e.UpdatedAt.UTC().Format(time.RFC3339Nano))
+		e.CreatedAt.UTC().Format(sqlTimeFormat), e.UpdatedAt.UTC().Format(sqlTimeFormat))
 	return err
 }
 
@@ -151,7 +233,7 @@ func (s *SQLite) UpsertMonitor(ctx context.Context, m domain.Monitor) error {
 	dg, _ := json.Marshal(m.DisplayGroups)
 	var maint any
 	if m.MaintenanceUntil != nil {
-		maint = m.MaintenanceUntil.UTC().Format(time.RFC3339Nano)
+		maint = m.MaintenanceUntil.UTC().Format(sqlTimeFormat)
 	}
 	paused := 0
 	if m.Paused {
@@ -169,7 +251,7 @@ recover_threshold=excluded.recover_threshold, paused=excluded.paused, maintenanc
 tags=excluded.tags, updated_at=excluded.updated_at`,
 		string(m.ID), string(m.EndpointID), string(m.PrimaryGroup), string(dg), m.Name, string(m.Type), string(params),
 		m.IntervalNs, m.TimeoutNs, m.SpreadN, m.FailThreshold, m.RecoverThreshold, paused, maint, tagsJSON(m.Tags),
-		m.CreatedAt.UTC().Format(time.RFC3339Nano), m.UpdatedAt.UTC().Format(time.RFC3339Nano))
+		m.CreatedAt.UTC().Format(sqlTimeFormat), m.UpdatedAt.UTC().Format(sqlTimeFormat))
 	return err
 }
 
@@ -215,7 +297,7 @@ func (s *SQLite) GetMonitor(ctx context.Context, id domain.MonitorID) (domain.Mo
 }
 
 func (s *SQLite) ListMonitors(ctx context.Context) ([]domain.Monitor, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,endpoint_id,primary_group_id,display_groups,name,type,params,interval_ns,timeout_ns,spread_n,fail_threshold,recover_threshold,paused,COALESCE(maintenance_until,''),tags,created_at,updated_at FROM monitors`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,endpoint_id,primary_group_id,display_groups,name,type,params,interval_ns,timeout_ns,spread_n,fail_threshold,recover_threshold,paused,COALESCE(maintenance_until,''),tags,created_at,updated_at FROM monitors ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +314,7 @@ func (s *SQLite) ListMonitors(ctx context.Context) ([]domain.Monitor, error) {
 }
 
 func (s *SQLite) ListGroups(ctx context.Context) ([]domain.Group, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,parent_id,name,interval_ns,tags FROM groups`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,parent_id,name,interval_ns,tags FROM groups ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -262,7 +344,7 @@ func (s *SQLite) ListGroups(ctx context.Context) ([]domain.Group, error) {
 }
 
 func (s *SQLite) ListEndpoints(ctx context.Context) ([]domain.Endpoint, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,host_id,name,target,ip_family,created_at,updated_at FROM endpoints`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,host_id,name,target,ip_family,created_at,updated_at FROM endpoints ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -287,7 +369,7 @@ func (s *SQLite) ListEndpoints(ctx context.Context) ([]domain.Endpoint, error) {
 }
 
 func (s *SQLite) ListHosts(ctx context.Context) ([]domain.Host, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,tags,created_at,updated_at FROM hosts`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,tags,created_at,updated_at FROM hosts ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -327,22 +409,32 @@ func (s *SQLite) GetEndpoint(ctx context.Context, id domain.EndpointID) (domain.
 }
 
 func (s *SQLite) ApplyObservation(ctx context.Context, obs domain.Observation) error {
+	_, err := insertObservationSQLite(ctx, s.db, obs)
+	return err
+}
+
+// insertObservationSQLite inserts obs and reports whether it was new.
+func insertObservationSQLite(ctx context.Context, q queryer, obs domain.Observation) (bool, error) {
 	rtts, _ := json.Marshal(obs.RTTsNs)
 	cs := 0
 	if obs.CollectorSelf {
 		cs = 1
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO observations(
+	res, err := q.ExecContext(ctx, `INSERT OR IGNORE INTO observations(
 id,monitor_id,scheduled_at,started_at,finished_at,elapsed_ns,outcome,message,sent,ok,timeouts,never_attempted,rtts_ns,jitter_ns,http_status,resolved_ip,collector_self)
 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		string(obs.ID), string(obs.MonitorID),
-		obs.ScheduledAt.UTC().Format(time.RFC3339Nano),
-		obs.StartedAt.UTC().Format(time.RFC3339Nano),
-		obs.FinishedAt.UTC().Format(time.RFC3339Nano),
+		obs.ScheduledAt.UTC().Format(sqlTimeFormat),
+		obs.StartedAt.UTC().Format(sqlTimeFormat),
+		obs.FinishedAt.UTC().Format(sqlTimeFormat),
 		obs.ElapsedNs, string(obs.Outcome), obs.Message,
 		obs.Sent, obs.OK, obs.Timeouts, obs.NeverAttempted, string(rtts), obs.JitterNs,
 		obs.HTTPStatus, obs.ResolvedIP, cs)
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 func (s *SQLite) ListObservations(ctx context.Context, monitorID domain.MonitorID, limit int) ([]domain.Observation, error) {
@@ -350,7 +442,7 @@ func (s *SQLite) ListObservations(ctx context.Context, monitorID domain.MonitorI
 		limit = 50
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id,monitor_id,scheduled_at,started_at,finished_at,elapsed_ns,outcome,message,sent,ok,timeouts,never_attempted,rtts_ns,COALESCE(jitter_ns,0),http_status,resolved_ip,collector_self
-FROM observations WHERE monitor_id=? ORDER BY finished_at DESC LIMIT ?`, string(monitorID), limit)
+FROM observations WHERE monitor_id=? ORDER BY finished_at DESC, id DESC LIMIT ?`, string(monitorID), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -411,7 +503,7 @@ VALUES(?,?,?,?,?,?,?)
 ON CONFLICT(monitor_id) DO UPDATE SET state=excluded.state, consecutive_fail=excluded.consecutive_fail,
 consecutive_ok=excluded.consecutive_ok, last_outcome=excluded.last_outcome, last_at=excluded.last_at, updated_at=excluded.updated_at`,
 		string(st.MonitorID), string(st.State), st.ConsecutiveFail, st.ConsecutiveOK, string(st.LastOutcome),
-		st.LastAt.UTC().Format(time.RFC3339Nano), st.UpdatedAt.UTC().Format(time.RFC3339Nano))
+		st.LastAt.UTC().Format(sqlTimeFormat), st.UpdatedAt.UTC().Format(sqlTimeFormat))
 	return err
 }
 
@@ -420,7 +512,7 @@ func (s *SQLite) SetPaused(ctx context.Context, id domain.MonitorID, paused bool
 	if paused {
 		v = 1
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE monitors SET paused=?, updated_at=? WHERE id=?`, v, time.Now().UTC().Format(time.RFC3339Nano), string(id))
+	res, err := s.db.ExecContext(ctx, `UPDATE monitors SET paused=?, updated_at=? WHERE id=?`, v, time.Now().UTC().Format(sqlTimeFormat), string(id))
 	if err != nil {
 		return err
 	}
@@ -432,14 +524,14 @@ func (s *SQLite) SetPaused(ctx context.Context, id domain.MonitorID, paused bool
 }
 
 func (s *SQLite) SetMaintenance(ctx context.Context, id domain.MonitorID, until *time.Time) error {
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := time.Now().UTC().Format(sqlTimeFormat)
 	var res sql.Result
 	var err error
 	if until == nil {
 		res, err = s.db.ExecContext(ctx, `UPDATE monitors SET maintenance_until=NULL, updated_at=? WHERE id=?`, now, string(id))
 	} else {
 		res, err = s.db.ExecContext(ctx, `UPDATE monitors SET maintenance_until=?, updated_at=? WHERE id=?`,
-			until.UTC().Format(time.RFC3339Nano), now, string(id))
+			until.UTC().Format(sqlTimeFormat), now, string(id))
 	}
 	if err != nil {
 		return err
