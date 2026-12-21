@@ -19,11 +19,11 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 		status = 503
 	}
 	writeJSON(w, status, map[string]any{
-		"ready": ready,
-		"ok":    ready,
-		"spool_full": h["spool_full"],
+		"ready":          ready,
+		"ok":             ready,
+		"spool_full":     h["spool_full"],
 		"spool_degraded": h["spool_degraded"],
-		"version": buildinfo.Version,
+		"version":        buildinfo.Version,
 	})
 }
 

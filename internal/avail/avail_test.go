@@ -31,8 +31,8 @@ func TestWorkedTimeline(t *testing.T) {
 	segs := []Segment{
 		{Start: base, End: base.Add(4 * time.Minute), State: domain.StateHealthy},
 		{Start: base.Add(4 * time.Minute), End: base.Add(6 * time.Minute), State: domain.StateDown},
-		{Start: base.Add(6 * time.Minute), End: base.Add(6 * time.Minute), State: domain.StateHealthy}, // zero
-		{Start: base.Add(6 * time.Minute), End: base.Add(8 * time.Minute), State: domain.StateHealthy, Excluded: true}, // maint
+		{Start: base.Add(6 * time.Minute), End: base.Add(6 * time.Minute), State: domain.StateHealthy},                                // zero
+		{Start: base.Add(6 * time.Minute), End: base.Add(8 * time.Minute), State: domain.StateHealthy, Excluded: true},                // maint
 		{Start: base.Add(8 * time.Minute), End: base.Add(9*time.Minute + 30*time.Second), State: domain.StateUnknown, Excluded: true}, // paused
 		{Start: base.Add(9*time.Minute + 30*time.Second), End: end, State: domain.StateHealthy},
 	}

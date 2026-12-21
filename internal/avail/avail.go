@@ -9,10 +9,10 @@ import (
 
 // Segment is a contiguous period with a known check state and optional exclusion.
 type Segment struct {
-	Start     time.Time
-	End       time.Time
-	State     domain.CheckState
-	Excluded  bool // maintenance or paused
+	Start    time.Time
+	End      time.Time
+	State    domain.CheckState
+	Excluded bool // maintenance or paused
 }
 
 // Compute walks timeline segments over [start, end) and returns an AvailabilityReport.

@@ -6,16 +6,16 @@ import (
 	"strings"
 	"time"
 
-	"netwatch/internal/domain"
 	"gopkg.in/yaml.v3"
+	"netwatch/internal/domain"
 )
 
 // ImportDoc is a versioned bulk import document.
 type ImportDoc struct {
-	Version  int            `json:"version" yaml:"version"`
-	Preview  bool           `json:"preview,omitempty" yaml:"preview,omitempty"`
+	Version  int             `json:"version" yaml:"version"`
+	Preview  bool            `json:"preview,omitempty" yaml:"preview,omitempty"`
 	Monitors []ImportMonitor `json:"monitors,omitempty" yaml:"monitors,omitempty"`
-	Groups   []ImportGroup  `json:"groups,omitempty" yaml:"groups,omitempty"`
+	Groups   []ImportGroup   `json:"groups,omitempty" yaml:"groups,omitempty"`
 }
 
 // ImportMonitor is one monitor row (matched by name+target+type).

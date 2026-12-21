@@ -20,10 +20,10 @@ import (
 
 // Server is the versioned REST + static UI surface.
 type Server struct {
-	Svc     *app.Service
-	Auth    *auth.Auther
+	Svc       *app.Service
+	Auth      *auth.Auther
 	Notifiers *notify.Registry
-	Mux     *http.ServeMux
+	Mux       *http.ServeMux
 }
 
 func New(svc *app.Service) *Server {

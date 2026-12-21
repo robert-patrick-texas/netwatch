@@ -187,7 +187,7 @@ func (s *SMTPNotifier) Send(ctx context.Context, params map[string]string, paylo
 // SlackNotifier posts to an incoming webhook URL (params["webhook_url"]).
 type SlackNotifier struct{ *WebhookNotifier }
 
-func NewSlack() *SlackNotifier { return &SlackNotifier{WebhookNotifier: NewWebhook()} }
+func NewSlack() *SlackNotifier        { return &SlackNotifier{WebhookNotifier: NewWebhook()} }
 func (s *SlackNotifier) Type() string { return "slack" }
 func (s *SlackNotifier) Send(ctx context.Context, params map[string]string, payload []byte) error {
 	var p Payload
@@ -199,7 +199,7 @@ func (s *SlackNotifier) Send(ctx context.Context, params map[string]string, payl
 // DiscordNotifier posts to a Discord webhook.
 type DiscordNotifier struct{ *WebhookNotifier }
 
-func NewDiscord() *DiscordNotifier { return &DiscordNotifier{WebhookNotifier: NewWebhook()} }
+func NewDiscord() *DiscordNotifier      { return &DiscordNotifier{WebhookNotifier: NewWebhook()} }
 func (d *DiscordNotifier) Type() string { return "discord" }
 func (d *DiscordNotifier) Send(ctx context.Context, params map[string]string, payload []byte) error {
 	var p Payload

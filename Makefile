@@ -3,7 +3,15 @@ BINARY ?= netwatch
 VERSION ?= 0.4.0-m4
 PREFIX ?= /usr/local
 
-.PHONY: build static test vet race smoke bench package clean install
+.PHONY: help check build static test vet race smoke bench package clean install
+
+help:          ## show these targets
+	@grep -hE '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*##/:/'
+
+check:         ## what every change runs: gofmt, go vet, and every test with the race detector
+	@test -z "$$(gofmt -l .)" || { gofmt -l .; echo "gofmt: format the files above"; exit 1; }
+	go vet ./...
+	go test -race -count=1 ./...
 
 build:
 	go build -ldflags "-X netwatch/internal/buildinfo.Version=$(VERSION)" -o bin/$(BINARY) ./cmd/netwatch

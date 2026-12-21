@@ -23,13 +23,13 @@ const DefaultMetadataURL = "https://api.github.com/repos/robert-patrick-texas/ne
 
 // Result is a check or apply outcome.
 type Result struct {
-	Current     string `json:"current"`
-	Latest      string `json:"latest,omitempty"`
-	UpdateAvailable bool `json:"update_available"`
-	AssetURL    string `json:"asset_url,omitempty"`
-	ChecksumURL string `json:"checksum_url,omitempty"`
-	Message     string `json:"message,omitempty"`
-	AppliedPath string `json:"applied_path,omitempty"`
+	Current         string `json:"current"`
+	Latest          string `json:"latest,omitempty"`
+	UpdateAvailable bool   `json:"update_available"`
+	AssetURL        string `json:"asset_url,omitempty"`
+	ChecksumURL     string `json:"checksum_url,omitempty"`
+	Message         string `json:"message,omitempty"`
+	AppliedPath     string `json:"applied_path,omitempty"`
 }
 
 type ghRelease struct {

@@ -31,11 +31,11 @@ func (r Role) CanAdmin() bool {
 
 // APIToken is a revocable credential (secret shown once at create).
 type APIToken struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Role      Role      `json:"role"`
-	Hash      string    `json:"-"` // sha256 hex of secret; never exported
-	CreatedAt time.Time `json:"created_at"`
+	ID        string     `json:"id"`
+	Name      string     `json:"name"`
+	Role      Role       `json:"role"`
+	Hash      string     `json:"-"` // sha256 hex of secret; never exported
+	CreatedAt time.Time  `json:"created_at"`
 	RevokedAt *time.Time `json:"revoked_at,omitempty"`
 	LastUsed  *time.Time `json:"last_used_at,omitempty"`
 }
@@ -53,12 +53,12 @@ type Incident struct {
 
 // NotifyChannel is a delivery destination.
 type NotifyChannel struct {
-	ID      string            `json:"id"`
-	Name    string            `json:"name"`
-	Type    string            `json:"type"` // webhook|ntfy|smtp|slack|discord|telegram
-	Params  map[string]string `json:"params,omitempty"` // secrets redacted on read
-	Enabled bool              `json:"enabled"`
-	CreatedAt time.Time       `json:"created_at"`
+	ID        string            `json:"id"`
+	Name      string            `json:"name"`
+	Type      string            `json:"type"`             // webhook|ntfy|smtp|slack|discord|telegram
+	Params    map[string]string `json:"params,omitempty"` // secrets redacted on read
+	Enabled   bool              `json:"enabled"`
+	CreatedAt time.Time         `json:"created_at"`
 }
 
 // NotifyOutboxItem is a durable delivery attempt.
@@ -76,24 +76,24 @@ type NotifyOutboxItem struct {
 
 // StatusPage is a published (possibly public) view of selected monitors.
 type StatusPage struct {
-	ID          string    `json:"id"`
-	Slug        string    `json:"slug"`
-	Title       string    `json:"title"`
-	Public      bool      `json:"public"`
-	Branding    string    `json:"branding,omitempty"`
-	IncidentNote string   `json:"incident_note,omitempty"`
-	MonitorIDs  []MonitorID `json:"monitor_ids"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID           string      `json:"id"`
+	Slug         string      `json:"slug"`
+	Title        string      `json:"title"`
+	Public       bool        `json:"public"`
+	Branding     string      `json:"branding,omitempty"`
+	IncidentNote string      `json:"incident_note,omitempty"`
+	MonitorIDs   []MonitorID `json:"monitor_ids"`
+	CreatedAt    time.Time   `json:"created_at"`
+	UpdatedAt    time.Time   `json:"updated_at"`
 }
 
 // StatusPagePublic is the public-safe projection (no internal IDs beyond slug).
 type StatusPagePublic struct {
-	Slug         string               `json:"slug"`
-	Title        string               `json:"title"`
-	Branding     string               `json:"branding,omitempty"`
-	IncidentNote string               `json:"incident_note,omitempty"`
-	Monitors     []StatusPageMonitor  `json:"monitors"`
+	Slug         string              `json:"slug"`
+	Title        string              `json:"title"`
+	Branding     string              `json:"branding,omitempty"`
+	IncidentNote string              `json:"incident_note,omitempty"`
+	Monitors     []StatusPageMonitor `json:"monitors"`
 }
 
 // StatusPageMonitor is a redacted public monitor row.

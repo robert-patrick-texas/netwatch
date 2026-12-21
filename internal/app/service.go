@@ -60,11 +60,11 @@ type StatusRow struct {
 // BucketView is a latency rollup with computed percentiles.
 type BucketView struct {
 	domain.LatencyBucket
-	Mean   float64 `json:"mean_rtt_ns"`
-	Loss   float64 `json:"loss"`
-	P50Ns  int64   `json:"p50_ns"`
-	P90Ns  int64   `json:"p90_ns"`
-	P95Ns  int64   `json:"p95_ns"`
+	Mean  float64 `json:"mean_rtt_ns"`
+	Loss  float64 `json:"loss"`
+	P50Ns int64   `json:"p50_ns"`
+	P90Ns int64   `json:"p90_ns"`
+	P95Ns int64   `json:"p95_ns"`
 }
 
 func (s *Service) EnsureRoot(ctx context.Context) (domain.GroupID, error) {

@@ -79,7 +79,7 @@ func TestNotifyURLRedacted(t *testing.T) {
 	_, svc, _ := setupAPI(t)
 	ch, err := svc.UpsertNotifyChannel(context.Background(), domain.NotifyChannel{
 		Name: "hook", Type: "webhook",
-		Params: map[string]string{"url": "https://example.com/secret-hook", "topic": "ok"},
+		Params:  map[string]string{"url": "https://example.com/secret-hook", "topic": "ok"},
 		Enabled: true,
 	})
 	if err != nil {
