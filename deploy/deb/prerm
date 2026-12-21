@@ -1,6 +1,8 @@
 #!/bin/sh
 set -e
-if command -v systemctl >/dev/null 2>&1; then
+# Stop the service only on removal. On upgrade it keeps running until
+# postinst restarts it on the new binary.
+if [ "$1" = remove ] && command -v systemctl >/dev/null 2>&1; then
   systemctl stop netwatch.service 2>/dev/null || true
 fi
 exit 0

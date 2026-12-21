@@ -7,12 +7,13 @@ BIN="${ROOT}/bin/netwatch"
 N="${BENCH_N:-50}"
 DURATION="${BENCH_DURATION:-45}"
 DATA="$(mktemp -d /tmp/netwatch-bench-XXXXXX)"
-ADDR="127.0.0.1:19861"
+ADDR="${BENCH_ADDR:-127.0.0.1:19861}"
 export NETWATCH_URL="http://${ADDR}"
 
 cleanup() {
   [[ -n "${DAEMON_PID:-}" ]] && kill "$DAEMON_PID" 2>/dev/null || true
-  rm -rf "$DATA"
+  DR="${DATA#/tmp/}"
+  rm -rf "/tmp/${DR:?}"
 }
 trap cleanup EXIT
 
@@ -74,7 +75,8 @@ mkdir -p "$ROOT/docs"
   echo "# Bench snapshot (generated)"
   echo
   echo "- When: $(date -u +%Y-%m-%dT%H:%MZ)"
-  echo "- Host: $(uname -n) $(uname -m)"
+  # No host name: this file is committed.
+  echo "- Arch: $(uname -m), $(nproc) CPUs"
   echo "- N=$N duration=${DURATION}s interval=10s workers=64 sqlite"
   echo "- assigned≈$ASSIGNED actual=$ACTUAL missed=$MISS rss_kib=$RSS"
   echo "- Full 1000@1m profile: \`BENCH_N=1000 BENCH_DURATION=120 ./scripts/bench.sh\` (agree limits before capacity claims)"
