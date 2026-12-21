@@ -3,7 +3,7 @@
 Single-binary Linux network availability monitor: daemon, CLI, terminal UI (it works over SSH), and embedded web UI.
 
 **Provisional name:** `netwatch` (rename via `Makefile` `BINARY` + `internal/buildinfo.Name`).  
-**License:** Apache-2.0 (provisional).  
+**License:** Apache-2.0.  
 **Status:** 0.1.0, the first release. See `CHANGELOG.md`, `docs/ROADMAP.md`, `docs/INSTALL.md` and `docs/PARITY.md`.
 
 ## Quick start

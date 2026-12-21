@@ -6,10 +6,11 @@
 - **Alternatives:** `availmon`, `pulsecheck`, `nwmon`.
 - **Reversal cost:** Low (Makefile, docs, install paths).
 
-## D2 — Apache-2.0 provisional license
+## D2 — Apache-2.0 license
 
-- **Rationale:** OSI, patent grant, common for infra tools. Owner may replace before publishing.
-- **Reversal cost:** Low until external contributions arrive.
+**Decided 2026-12-21: the license is Apache-2.0. It is no longer provisional.**
+
+- **Rationale:** OSI, patent grant, common for infra tools.
 
 ## D3 — Go 1.22.2 + modernc.org/sqlite
 
@@ -60,8 +61,7 @@
 
 ## D9 — A project of its own (2026-12-20)
 
-- netwatch is the prototype that inspires cin, and it stays a project of its own. Its code
-  and its history are not merged into cin.
+- netwatch is a project of its own, with its own code, history and releases.
 - It follows the shape of the other projects: `AGENTS.md`, `VERSION`, `CHANGELOG.md`,
   `docs/ROADMAP.md` and `make check`.
 

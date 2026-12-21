@@ -7,8 +7,7 @@ Instructions for anyone, person or agent, changing this project.
 netwatch is a network availability monitor in one Go executable. The daemon runs checks
 (HTTP, ICMP, TCP, TLS, DNS, SSH), keeps the results in SQLite or PostgreSQL through a spool on
 disk, and serves a REST API, live updates (SSE) and a web UI. The same executable is the
-command line and the terminal UI. It is the prototype that inspired cin, and it stays a
-project of its own (`docs/DECISIONS.md`, D9).
+command line and the terminal UI. It is a project of its own (`docs/DECISIONS.md`, D9).
 
 ## Where things are
 
