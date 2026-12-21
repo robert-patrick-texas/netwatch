@@ -2,6 +2,8 @@ package schedule
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"netwatch/internal/domain"
@@ -9,21 +11,35 @@ import (
 	"netwatch/internal/rollup"
 )
 
+// errAborted means shutdown stopped a check before it had a result to store.
+var errAborted = errors.New("check aborted on shutdown")
+
+// defaultTimeout is the per-check timeout when the monitor sets none.
+const defaultTimeout = 10 * time.Second
+
+// checkTimeout is the per-check deadline: min(interval, configured timeout).
+// A monitor with no timeout of its own uses defaultTimeout.
+func checkTimeout(configured, interval time.Duration) time.Duration {
+	t := configured
+	if t <= 0 {
+		t = defaultTimeout
+	}
+	if interval > 0 && t > interval {
+		t = interval
+	}
+	return t
+}
+
 // runOne executes a single or spread check and persists via spool→store with a
 // detached write context so shutdown cancel does not invent target timeouts mid-write.
-func (s *Scheduler) runOne(parent context.Context, m domain.Monitor, ev domain.EffectiveValue) {
+// It returns an error when no observation was stored.
+func (s *Scheduler) runOne(parent context.Context, m domain.Monitor, ev domain.EffectiveValue) error {
 	ep, err := s.Store.GetEndpoint(parent, m.EndpointID)
 	if err != nil {
 		s.Log.Error("endpoint", "err", err, "monitor", m.ID)
-		return
+		return fmt.Errorf("monitor %s endpoint: %w", m.ID, err)
 	}
-	timeout := time.Duration(m.TimeoutNs)
-	if timeout <= 0 {
-		timeout = ev.Interval
-		if timeout > 10*time.Second {
-			timeout = 10 * time.Second
-		}
-	}
+	timeout := checkTimeout(time.Duration(m.TimeoutNs), ev.Interval)
 	spreadN := m.SpreadN
 	if spreadN <= 0 {
 		spreadN = 1
@@ -66,16 +82,15 @@ func (s *Scheduler) runOne(parent context.Context, m domain.Monitor, ev domain.E
 
 	// If parent already canceled before start, skip without recording a fake timeout.
 	if parent.Err() != nil {
-		return
+		return errAborted
 	}
 
 	p, err := s.Probes.Get(spec.Type)
 	if err != nil {
-		s.persist(parent, m, domain.Observation{
+		return s.persist(parent, m, domain.Observation{
 			MonitorID: m.ID, Outcome: domain.OutcomeError, Message: err.Error(), Sent: 1,
 			ScheduledAt: scheduled, StartedAt: scheduled, FinishedAt: s.Clock.Now(),
 		})
-		return
 	}
 
 	var obs domain.Observation
@@ -93,11 +108,12 @@ func (s *Scheduler) runOne(parent context.Context, m domain.Monitor, ev domain.E
 	// Spread partial windows with attempted probes are persisted.
 	if parent.Err() != nil && spreadN <= 1 {
 		s.Log.Info("probe aborted on shutdown", "monitor", m.ID)
-		return
+		return errAborted
 	}
-	if parent.Err() != nil && obs.Sent == 0 && obs.NeverAttempted == 0 {
+	// A spread window cut short before any probe finished has nothing to report.
+	if parent.Err() != nil && obs.Sent == 0 {
 		s.Log.Info("probe aborted on shutdown", "monitor", m.ID)
-		return
+		return errAborted
 	}
 	obs.MonitorID = m.ID
 	obs.ScheduledAt = scheduled
@@ -107,10 +123,12 @@ func (s *Scheduler) runOne(parent context.Context, m domain.Monitor, ev domain.E
 	if obs.FinishedAt.IsZero() {
 		obs.FinishedAt = s.Clock.Now()
 	}
-	s.persist(parent, m, obs)
+	return s.persist(parent, m, obs)
 }
 
-func (s *Scheduler) persist(parent context.Context, m domain.Monitor, obs domain.Observation) {
+// persist stores obs through the spool and the store. It returns an error when
+// the observation did not reach the store.
+func (s *Scheduler) persist(parent context.Context, m domain.Monitor, obs domain.Observation) error {
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(parent), 15*time.Second)
 	defer cancel()
 
@@ -120,12 +138,12 @@ func (s *Scheduler) persist(parent context.Context, m domain.Monitor, obs domain
 	id, err := s.Spool.Accept(writeCtx, obs)
 	if err != nil {
 		s.Log.Error("spool accept", "err", err)
-		return
+		return fmt.Errorf("spool accept: %w", err)
 	}
 	obs.ID = id
 	if err := s.Store.ApplyObservation(writeCtx, obs); err != nil {
 		s.Log.Error("store apply", "err", err)
-		return
+		return fmt.Errorf("store apply: %w", err)
 	}
 	if !obs.CollectorSelf {
 		prev, _ := s.Store.GetAlertState(writeCtx, m.ID)
@@ -150,4 +168,5 @@ func (s *Scheduler) persist(parent context.Context, m domain.Monitor, obs domain
 	if err := s.Spool.Commit(writeCtx, id); err != nil {
 		s.Log.Error("spool commit", "err", err)
 	}
+	return nil
 }

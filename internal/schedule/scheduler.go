@@ -39,8 +39,11 @@ type Scheduler struct {
 	running map[domain.MonitorID]bool
 	// lastSlot is the interval index last fired for each monitor (prevents double-fire).
 	lastSlot map[domain.MonitorID]int64
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
+	// lastInterval is the interval that lastSlot counts in. Slot numbers change
+	// scale when the interval changes, so a change re-arms the monitor.
+	lastInterval map[domain.MonitorID]time.Duration
+	cancel       context.CancelFunc
+	wg           sync.WaitGroup
 
 	// OnStateChange notifies when alert state transitions (incidents / notify).
 	OnStateChange func(ctx context.Context, m domain.Monitor, prev, next domain.CheckState, msg string)
@@ -57,14 +60,15 @@ func New(st store.Store, sp *spool.Spool, probes *probe.Registry, clk clock.Cloc
 		log = slog.Default()
 	}
 	return &Scheduler{
-		Store:    st,
-		Spool:    sp,
-		Probes:   probes,
-		Clock:    clk,
-		Workers:  workers,
-		Log:      log,
-		running:  make(map[domain.MonitorID]bool),
-		lastSlot: make(map[domain.MonitorID]int64),
+		Store:        st,
+		Spool:        sp,
+		Probes:       probes,
+		Clock:        clk,
+		Workers:      workers,
+		Log:          log,
+		running:      make(map[domain.MonitorID]bool),
+		lastSlot:     make(map[domain.MonitorID]int64),
+		lastInterval: make(map[domain.MonitorID]time.Duration),
 	}
 }
 
@@ -117,29 +121,35 @@ func (s *Scheduler) tick(ctx context.Context, sem chan struct{}) {
 	now := s.Clock.Now()
 	for _, m := range monitors {
 		if m.Paused {
+			// Forget the slot, so that a resume re-arms the monitor and the
+			// paused time does not count as missed work.
+			s.mu.Lock()
+			delete(s.lastSlot, m.ID)
+			s.mu.Unlock()
 			continue
 		}
 		ev := tree.ResolveInterval(m)
 		slot := currentSlot(m.ID, now, ev.Interval)
 		s.mu.Lock()
 		prev, seen := s.lastSlot[m.ID]
-		if !seen {
+		if !seen || s.lastInterval[m.ID] != ev.Interval || slot < prev {
 			// Arm without firing: first observation comes from CLI/API check or the next slot.
 			// Avoids thundering herd on discover and races with add's immediate check.
+			// Also re-arm when the interval changes (slot numbers change scale) or the
+			// wall clock steps back (the old slot would hold the monitor until it catches up).
 			s.lastSlot[m.ID] = slot
+			s.lastInterval[m.ID] = ev.Interval
 			s.mu.Unlock()
 			continue
 		}
-		if slot <= prev {
+		if slot == prev {
 			s.mu.Unlock()
 			continue
 		}
 		if s.running[m.ID] {
 			// Still in-flight from prior slot — count skipped slots once, not every tick.
-			if slot > prev {
-				s.Metrics.MissedWork.Add(slot - prev)
-				s.lastSlot[m.ID] = slot
-			}
+			s.Metrics.MissedWork.Add(slot - prev)
+			s.lastSlot[m.ID] = slot
 			s.mu.Unlock()
 			continue
 		}
@@ -153,13 +163,14 @@ func (s *Scheduler) tick(ctx context.Context, sem chan struct{}) {
 		select {
 		case sem <- struct{}{}:
 		default:
+			// Pool full: drop this slot and count it once. Later ticks do not retry it.
 			s.Metrics.MissedWork.Add(1)
 			s.mu.Lock()
 			delete(s.running, m.ID)
-			s.lastSlot[m.ID] = prev
 			s.mu.Unlock()
 			continue
 		}
+		s.Metrics.ScheduleLagNs.Store(now.Sub(slotStart(m.ID, slot, ev.Interval)).Nanoseconds())
 
 		mon := m
 		eff := ev
@@ -172,7 +183,7 @@ func (s *Scheduler) tick(ctx context.Context, sem chan struct{}) {
 				delete(s.running, mon.ID)
 				s.mu.Unlock()
 			}()
-			s.runOne(ctx, mon, eff)
+			_ = s.runOne(ctx, mon, eff)
 		}()
 	}
 }
@@ -190,6 +201,14 @@ func currentSlot(id domain.MonitorID, now time.Time, interval time.Duration) int
 		return 0
 	}
 	return elapsed / int64(interval)
+}
+
+// slotStart is the wall time at which slot begins for this monitor.
+func slotStart(id domain.MonitorID, slot int64, interval time.Duration) time.Time {
+	if interval <= 0 {
+		interval = domain.DefaultInterval
+	}
+	return time.Unix(0, phaseOffset(id, interval)+slot*int64(interval)).UTC()
 }
 
 func phaseOffset(id domain.MonitorID, interval time.Duration) int64 {
@@ -222,6 +241,7 @@ func (s *Scheduler) RunOnce(ctx context.Context, id domain.MonitorID) (domain.Ob
 	}
 	s.running[id] = true
 	s.lastSlot[id] = currentSlot(id, s.Clock.Now(), ev.Interval)
+	s.lastInterval[id] = ev.Interval
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
@@ -229,10 +249,16 @@ func (s *Scheduler) RunOnce(ctx context.Context, id domain.MonitorID) (domain.Ob
 		s.mu.Unlock()
 	}()
 
-	s.runOne(ctx, m, ev)
-	obs, err := s.Store.ListObservations(ctx, id, 1)
-	if err != nil || len(obs) == 0 {
+	// An error here means no new observation was stored: do not return an older one.
+	if err := s.runOne(ctx, m, ev); err != nil {
 		return domain.Observation{}, err
+	}
+	obs, err := s.Store.ListObservations(ctx, id, 1)
+	if err != nil {
+		return domain.Observation{}, err
+	}
+	if len(obs) == 0 {
+		return domain.Observation{}, fmt.Errorf("monitor %s: no observation stored", id)
 	}
 	return obs[0], nil
 }
