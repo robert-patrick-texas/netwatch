@@ -4,7 +4,7 @@ Single-binary Linux network availability monitor: daemon, CLI, SSH TUI, and embe
 
 **Provisional name:** `netwatch` (rename via `Makefile` `BINARY` + `internal/buildinfo.Name`).  
 **License:** Apache-2.0 (provisional).  
-**Status:** M4 release — see `docs/STATUS.md`, `docs/INSTALL.md`, `docs/PARITY.md`.
+**Status:** before its first release. See `docs/ROADMAP.md`, `docs/INSTALL.md` and `docs/PARITY.md`.
 
 ## Quick start
 
@@ -43,5 +43,6 @@ make build && make test && make vet
 - `docs/INSTALL.md` / `docs/BACKUP.md` / `docs/TLS.md` / `docs/UPDATE.md`  
 - `docs/MEASUREMENT.md` — SLA / rollups  
 - `docs/PARITY.md` — CLI / API / web / TUI matrix  
-- `docs/STATUS.md` — milestone gate record  
+- `docs/ROADMAP.md` — next, not done yet, and done  
+- `docs/DECISIONS.md` — the decisions, with their reasons  
 - `docs/BENCH.md` — latest local bench snapshot (generated)  
