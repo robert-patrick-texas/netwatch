@@ -1,31 +1,36 @@
-# Netwatch — Architecture (M0)
+# netwatch architecture
 
-**Provisional binary name:** `netwatch` (change via `Makefile` `BINARY` and module path comment in `go.mod`).  
-**License:** Apache-2.0 (provisional; change before public release if the owner prefers otherwise).  
-**Toolchain:** Go 1.22.2 (pinned to host stable). Target was Ubuntu 26.04 LTS; build host is Ubuntu 24.04.5 — same packaging assumptions apply.
+**Toolchain:** Go 1.27 (`go.mod`). **Target:** Ubuntu 26.04 LTS. The name and the license are in
+`docs/DECISIONS.md` (D1, D2).
 
-## One-sentence product
+## The product in one sentence
 
-A single static Linux binary that runs a local collector daemon, stores observations durably, and exposes the same operations over a Unix-socket CLI, SSH TUI, and embedded web/API for NOC and outage triage.
+One static Linux executable runs a daemon that checks targets, stores what it sees durably, and
+serves the same operations to a command line, a terminal UI, a web UI and a REST API, for a NOC
+and for outage triage.
 
 ## Process model
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                     netwatch (one process)                    │
-│  scheduler ──► probes ──► spool (append) ──► store (SQLite) │
-│       ▲                         │                             │
-│       │                    checkpoint/replay                  │
-│  app.Service (authorize + mutate + query)                     │
-│       ▲──────────┬──────────┬──────────┐                      │
-│      CLI        TUI        REST/SSE   Web (embedded)         │
-│   (unix sock) (unix sock) (loopback HTTPS / sock)             │
-└─────────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────┐
+│                  netwatch daemon (one process)                 │
+│  scheduler ──► probes ──► spool (append) ──► store             │
+│                                     (SQLite or PostgreSQL)     │
+│  app.Service: authorize, change, query                         │
+│       ▲                                                        │
+│  REST API, SSE and the web UI, on HTTP(S) and the Unix socket  │
+└────────────────────────────────────────────────────────────────┘
+          ▲                               ▲
+   netwatch CLI                      netwatch tui
+ (Unix socket or HTTP)                   (HTTP)
 ```
 
-- **Daemon owns** scheduling, durable writes, authorization, and config state.
-- **Clients** are thin: they call `app.Service` over the local Unix socket (default) or authenticated HTTP.
-- **Context:** every probe and DB op takes a `context.Context`. Scheduler cancels in-flight work on pause/shutdown. Probe deadlines are independent of interval. Transactions are owned by the store layer; spool owns append durability.
+- **The daemon owns** scheduling, durable writes, authorization and the configuration.
+- **The clients are thin.** The CLI calls the daemon's API over the Unix socket
+  (`NETWATCH_SOCK`) or HTTP (`NETWATCH_URL`). The TUI uses HTTP.
+- **Context:** every probe and database call takes a `context.Context`. The scheduler cancels
+  checks in progress at pause and shutdown. A check's deadline is the smaller of its interval
+  and its timeout. The store owns SQL transactions; the spool owns the append log.
 
 ## Entity relationships
 
@@ -46,96 +51,91 @@ Monitor has AlertState, Pause, Maintenance (independent of collector health)
 
 ## Measurement (summary)
 
+| | |
+|---|---|
 | Interval | 10s, 30s, 1m (default), 5m, 10m, 15m |
-| Spread | N probes/window; store sent/ok/timeout + successful RTTs only |
-| States | healthy, degraded, down, unknown, stale; pause / maintenance / collector health separate |
-| Availability | time-weighted over eligible observed states; report coverage, unknown, excluded |
-| History | 1m × 30d; 15m buckets to 400d; mergeable latency dist for P50/P90/P95 |
+| Spread | N probes in each interval; stores sent, ok, timeouts and the RTTs of successful probes only |
+| States | healthy, degraded, down, unknown, stale; pause, maintenance and collector health kept apart |
+| Availability | time-weighted over observed states; coverage, unknown and excluded time reported beside it |
+| History | 1-minute buckets for 30 days, 15-minute buckets for 400 days, mergeable latency histograms for P50, P90 and P95 |
 
-Worked timeline (loss / downtime / maintenance / unknown): see `docs/MEASUREMENT.md`.
+The details, with a worked timeline: `docs/MEASUREMENT.md`.
 
-## Spool contract (summary)
+## Spool (summary)
 
-Append → durable accept (fdatasync group ≥1/s) → DB commit → checkpoint → reclaim committed only. Default capacity 4 GiB. Unsynced tail at risk. At capacity: preserve backlog, refuse new durable accept, surface gap. See `docs/SPOOL.md`.
+A probe result is appended to the spool, then written to the database, then marked as stored
+(the checkpoint); only stored frames are reclaimed. `Accept` returns before the background sync
+(once a second), so the unsynced tail is at risk on a power loss. The default capacity is 4 GiB.
+When the spool is full, it refuses new records and reports the gap. The details:
+`docs/SPOOL.md`.
 
-## Package layout
+## Packages
 
 ```
-cmd/netwatch/           main (daemon|cli|tui|version)
+cmd/netwatch/   the entry point: daemon, tui, and the CLI commands
 internal/
-  buildinfo/            BINARY name, version
-  domain/               entities, IDs, states, observation schema
-  policy/               group tree + effective settings
-  app/                  application API (shared ops)
-  schedule/             bounded workers, phase offsets, no overlap
-  probe/                MonitorProbe interface + http/icmp/tcp
-  spool/                append log + checkpoint
-  store/                Store interface; sqlite (default); postgres stub
-  api/                  versioned REST + SSE
-  cli/                  cobra-style commands, JSON, exit codes
-  tui/                  bubbletea SSH-friendly UI
-  web/                  embedded static UI
-  health/               liveness, readiness, collector degradation
-  clock/                injectable wall + monotonic
-testdata/               fixtures
-docs/                   architecture, status, decisions, contracts
+  api/          the versioned REST API, SSE, public status pages, metrics
+  app/          Service: the operations every client uses
+  auth/         tokens, roles, and the Unix socket's peer check
+  avail/        time-weighted availability and SLA tiers
+  backup/       backup and restore of the data directory
+  buildinfo/    the name and the version
+  cli/          the command line
+  clock/        the wall and monotonic clock, and a fake for tests
+  config/       YAML and JSON import
+  daemon/       starts the store, spool, scheduler and listeners
+  domain/       entities, IDs, states, observations and transitions
+  netutil/      address helpers
+  notify/       webhook, ntfy and SMTP notifications, through an outbox
+  policy/       the group tree and the settings it passes down
+  probe/        the checks: http, icmp, tcp, tls, dns, ssh, and spread
+  proxytrust/   X-Forwarded-For, from trusted proxies only
+  rollup/       1m and 15m latency buckets and their histograms
+  schedule/     the scheduler, and the run of one check
+  spool/        the append log and its checkpoint
+  store/        the Store interface; SQLite (the default) and PostgreSQL
+  tlsutil/      the self-signed certificate
+  tui/          the terminal UI
+  update/       the update check and apply
+  web/          the embedded web UI
 ```
 
-## Interface boundaries
+## Interfaces
 
 ```go
-// Probe runs one check. Caller owns deadline via ctx.
+// Probe runs one check. The caller sets the deadline through ctx.
 type Probe interface {
+    Type() domain.CheckType
     Check(ctx context.Context, spec domain.MonitorSpec) (domain.Observation, error)
 }
 
-// Store is the acknowledgment boundary after spool durable accept.
+// Store holds the inventory, the observations and the alert state
+// (internal/store/store.go has the full list).
 type Store interface {
+    Migrate(ctx context.Context) error
     ApplyObservation(ctx context.Context, obs domain.Observation) error
-    // ... CRUD for hosts/endpoints/monitors/groups
+    // ... hosts, endpoints, groups, monitors, alert state, pause, maintenance
 }
 
-// Spool is ahead of Store. Accept is durable; Commit marks DB-acked IDs.
-type Spool interface {
-    Accept(ctx context.Context, obs domain.Observation) (domain.ObservationID, error)
-    Commit(ctx context.Context, ids []domain.ObservationID) error
-    Replay(ctx context.Context, from domain.Checkpoint) (<-chan domain.Observation, error)
-}
-
-// Service is the only mutation/query surface for CLI/TUI/API/web.
-type Service interface {
-    AddMonitor(ctx context.Context, req AddMonitorRequest) (MonitorView, error)
-    ListStatus(ctx context.Context, q StatusQuery) ([]StatusRow, error)
-    Pause/Resume/SetMaintenance/...
-}
+// The spool sits before the store (internal/spool).
+func (s *Spool) Accept(ctx context.Context, obs domain.Observation) (domain.ObservationID, error)
+func (s *Spool) Commit(ctx context.Context, id domain.ObservationID) error
+func (s *Spool) Replay(ctx context.Context) ([]domain.Observation, error)
 ```
 
-**Transaction ownership:** `Service` starts logical ops; `Spool.Accept` owns fsync; `Store` owns SQL transactions; scheduler never holds DB transactions across probes.
+`app.Service` is the only way the API, and so every client, changes or reads state.
 
-## Threat boundaries (M0 sketch)
+## Trust boundaries
 
-| Boundary | Trust | Controls (M1 minimal → M3/M4 full) |
+| Boundary | Trust | Controls |
 |---|---|---|
-| Unix socket | local operator | filesystem mode 0660, optional peer cred |
-| HTTP API | remote | loopback default; auth tokens M3 |
-| Probe egress | untrusted targets | timeouts, no credential forward on redirect (M3) |
-| Config import | operator | validated txn + preview (M3) |
-| Spool/DB files | daemon user | directory perms; no world-writable |
+| Unix socket | local operator | file mode 0660; a peer with the daemon's user ID is admin (`SO_PEERCRED`) |
+| HTTP API | remote | loopback by default; tokens with roles; `--require-auth`; TLS modes (`docs/TLS.md`) |
+| Probe traffic | untrusted targets | timeouts; no credentials or custom headers sent to another host on a redirect |
+| Import | operator | checked, with a preview |
+| Spool and database files | daemon user | directory modes; nothing world-writable |
 
-## Milestone backlog
+## Stages and decisions
 
-| Gate | Focus |
-|---|---|
-| **M0** | This document + contracts + shared types |
-| **M1** | Daemon + CLI add HTTP/ICMP + SQLite history + web + TUI + pause/resume/restart + group interval + bounded scheduler + minimal spool |
-| **M2** | Spread, SLA math, retention, spool limits, crash recovery, Postgres parity ✅ |
-| **M3** | Probe/notify matrices, auth, status pages, SSE, import, parity matrix ✅ |
-| **M4** | Packaging, TLS modes, backup/restore, benchmarks, hardening ✅ |
-
-## Open decisions (assumptions locked for M1)
-
-1. **Binary name** `netwatch` — reversible (rename cost: Makefile + imports + docs).
-2. **SQLite via `modernc.org/sqlite`** — pure Go, static-friendly; Postgres via `pgx` (`--pg-dsn`) shares the same store contracts (M2).
-3. **ICMP** requires `CAP_NET_RAW` or root when `ping_group_range` excludes the user — document; M1 smoke uses HTTP fixture + ICMP when permitted.
-4. **Default listen:** Unix socket `$XDG_RUNTIME_DIR/netwatch.sock` + HTTP `127.0.0.1:19850`.
-5. **License Apache-2.0** until owner says otherwise.
+What is done and what is next: `docs/ROADMAP.md`. The decisions, with their reasons:
+`docs/DECISIONS.md`.
