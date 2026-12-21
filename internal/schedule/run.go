@@ -141,7 +141,7 @@ func (s *Scheduler) persist(parent context.Context, m domain.Monitor, obs domain
 		return fmt.Errorf("spool accept: %w", err)
 	}
 	obs.ID = id
-	if err := s.Store.ApplyObservation(writeCtx, obs); err != nil {
+	if err := s.apply(writeCtx, m, obs); err != nil {
 		s.Log.Error("store apply", "err", err)
 		return fmt.Errorf("store apply: %w", err)
 	}
@@ -155,17 +155,32 @@ func (s *Scheduler) persist(parent context.Context, m domain.Monitor, obs domain
 			s.advanceState(writeCtx, m, prev, obs)
 		}
 	}
-	// Roll up into 1m bucket when store supports it.
+	if err := s.Spool.Commit(writeCtx, id); err != nil {
+		s.Log.Error("spool commit", "err", err)
+	}
+	return nil
+}
+
+// apply stores obs and adds it to its 1m bucket. A store that can do both in
+// one transaction does, so a replay of a stored observation counts once.
+func (s *Scheduler) apply(ctx context.Context, m domain.Monitor, obs domain.Observation) error {
+	start, end := rollup.Align1m(obs.FinishedAt)
+	b := rollup.FromObservation(m.ID, start, end, obs)
+	if ar, ok := s.Store.(interface {
+		ApplyObservationRollup(ctx context.Context, obs domain.Observation, b domain.LatencyBucket) (bool, error)
+	}); ok {
+		_, err := ar.ApplyObservationRollup(ctx, obs, b)
+		return err
+	}
+	if err := s.Store.ApplyObservation(ctx, obs); err != nil {
+		return err
+	}
 	if ru, ok := s.Store.(interface {
 		MergeRollup(ctx context.Context, b domain.LatencyBucket) error
 	}); ok {
-		start, end := rollup.Align1m(obs.FinishedAt)
-		if err := ru.MergeRollup(writeCtx, rollup.FromObservation(m.ID, start, end, obs)); err != nil {
+		if err := ru.MergeRollup(ctx, b); err != nil {
 			s.Log.Error("rollup merge", "err", err, "monitor", m.ID)
 		}
-	}
-	if err := s.Spool.Commit(writeCtx, id); err != nil {
-		s.Log.Error("spool commit", "err", err)
 	}
 	return nil
 }
