@@ -6,16 +6,16 @@ HTTP API column.
 
 | Operation | CLI | HTTP API | Web UI | TUI | Notes |
 |---|---|---|---|---|---|
-| List status | `status` | `GET /api/v1/status` (or `GET /api/v1/monitors`) | live SSE + table | yes | |
-| Add monitor | `add` | `POST /api/v1/monitors` | form | add flow | types: http/icmp/tcp/tls/dns/ssh; `interval` in nanoseconds |
-| Check now | `check` | `POST /api/v1/monitors/:id/check` | after add | — | TUI: deferred (keyboard focus first) |
-| History | `history` | `GET /api/v1/monitors/:id` | — | recent | the last 50 observations |
+| List status | `status` | `GET /api/v1/status` (or `GET /api/v1/monitors`) | live SSE + table | yes | TUI: `/` filters by name or target |
+| Add monitor | `add` | `POST /api/v1/monitors` | form | — | types: http/icmp/tcp/tls/dns/ssh; `interval` in nanoseconds |
+| Check now | `check` | `POST /api/v1/monitors/:id/check` | after add | — | |
+| History | `history` | `GET /api/v1/monitors/:id` | — | — | the newest 50 observations; `?limit=` from 1 to 1000; 404 for an unknown monitor |
 | Pause / resume | `pause`/`resume` | `POST /api/v1/monitors/:id/pause|resume` | — | yes | |
-| Maintenance | `maint` | `POST /api/v1/monitors/:id/maintenance?duration=30m` | — | set/clear | default 1h; `?clear=1` ends it; a bad duration gets 400 |
+| Maintenance | `maint` | `POST /api/v1/monitors/:id/maintenance?duration=30m` | — | — | default 1h; `?clear=1` ends it; a bad duration gets 400 |
 | Availability | `avail` | `GET /api/v1/monitors/:id/availability` | — | — | `?window=` or `?from=&to=` (RFC 3339); default 24h |
 | Buckets | `buckets` | `GET /api/v1/monitors/:id/buckets` | — | — | `?kind=1m|15m`; default the last 2h |
 | Incidents | — | `GET /api/v1/monitors/:id/incidents` | — | — | the last 50 |
-| Groups | — | `GET/POST /api/v1/groups` | — | drilldown | CLI create via import |
+| Groups | — | `GET/POST /api/v1/groups` | — | — | CLI create via import |
 | Tokens | `token create` | `GET/POST /api/v1/tokens`, `POST /api/v1/tokens/:id/revoke` | — | — | Admin; secret once |
 | Import | `import` | `POST /api/v1/import` | — | — | YAML/JSON, at most 2 MiB; `?preview=1` |
 | Notify channels | — | `GET/POST /api/v1/notify/channels` | — | — | Secrets redacted on read; POST with an `id` updates, and `***` keeps the stored secret |

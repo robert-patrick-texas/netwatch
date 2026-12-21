@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -510,18 +511,18 @@ func cmdCheck(base string, args []string) int {
 func cmdHistory(base string, args []string) int {
 	const use = "history <monitor-id> [--limit 20] [--json=false]"
 	fs := flag.NewFlagSet("history", flag.ContinueOnError)
-	limit := fs.Int("limit", 20, "max rows (the daemon returns the newest 50 at most)")
+	limit := fs.Int("limit", 20, "max rows, from 1 to 1000")
 	asJSON := fs.Bool("json", true, "JSON output; --json=false prints a table")
 	fs.SetOutput(stderr)
 	ops, err := parseArgs(fs, args)
 	if err != nil || len(ops) != 1 {
 		return usage(use)
 	}
-	if *limit < 1 {
-		fmt.Fprintln(stderr, "--limit must be >= 1")
+	if *limit < 1 || *limit > 1000 {
+		fmt.Fprintln(stderr, "--limit must be from 1 to 1000")
 		return usage(use)
 	}
-	resp, err := doReq(http.MethodGet, monitorURL(base, ops[0], ""), "")
+	resp, err := doReq(http.MethodGet, monitorURL(base, ops[0], "")+"?limit="+strconv.Itoa(*limit), "")
 	if err != nil {
 		return unavailable(err)
 	}
@@ -538,10 +539,7 @@ func cmdHistory(base string, args []string) int {
 		return ExitFailed
 	}
 	if rows == nil {
-		rows = []json.RawMessage{} // the daemon sends null for an unknown id
-	}
-	if len(rows) > *limit {
-		rows = rows[:*limit]
+		rows = []json.RawMessage{}
 	}
 	if *asJSON {
 		enc := json.NewEncoder(stdout)

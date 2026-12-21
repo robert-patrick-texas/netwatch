@@ -26,6 +26,7 @@ type model struct {
 	rows    []app.StatusRow
 	cursor  int
 	filter  string
+	typing  bool   // the filter is being typed
 	err     string // last fetch error, shown as DISCONNECTED
 	actErr  string // last pause or resume error
 	width   int
@@ -144,6 +145,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.fetch()
 	case tea.KeyPressMsg:
+		if m.typing && msg.String() != "ctrl+c" {
+			return m.typeFilter(msg), nil
+		}
 		switch msg.String() {
 		case "q", "ctrl+c":
 			return m, tea.Quit
@@ -163,11 +167,29 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.togglePause(row)
 			}
 		case "/":
-			// minimal: clear filter on second slash; typing deferred for M1
-			m.filter = ""
+			m.typing, m.filter, m.cursor = true, "", 0
 		}
 	}
 	return m, nil
+}
+
+// typeFilter edits the filter while it is typed: Enter keeps it, Esc clears
+// it, and Backspace deletes the last character.
+func (m model) typeFilter(msg tea.KeyPressMsg) model {
+	switch msg.Code {
+	case tea.KeyEnter:
+		m.typing = false
+	case tea.KeyEscape:
+		m.typing, m.filter = false, ""
+	case tea.KeyBackspace:
+		if r := []rune(m.filter); len(r) > 0 {
+			m.filter = string(r[:len(r)-1])
+		}
+	default:
+		m.filter += msg.Text
+	}
+	m.cursor = 0
+	return m
 }
 
 func (m model) filtered() []app.StatusRow {
@@ -249,7 +271,14 @@ func (m model) render() string {
 		fmt.Fprintf(&b, "… %d more\n", hidden)
 	}
 	b.WriteString(strings.Repeat("-", min(m.width, 78)) + "\n")
-	b.WriteString("j/k move  p pause/resume  r refresh  q quit\n")
+	switch {
+	case m.typing:
+		fmt.Fprintf(&b, "filter: %s_  enter keep  esc clear\n", m.filter)
+	case m.filter != "":
+		fmt.Fprintf(&b, "filter: %s  j/k move  p pause/resume  / new filter  r refresh  q quit\n", m.filter)
+	default:
+		b.WriteString("j/k move  p pause/resume  / filter  r refresh  q quit\n")
+	}
 	return b.String()
 }
 

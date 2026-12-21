@@ -1,12 +1,15 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
 	"io/fs"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -270,10 +273,30 @@ func (s *Server) handleMonitorSub(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":"forbidden"}`, 403)
 			return
 		}
-		obs, err := s.Svc.History(r.Context(), id, 50)
+		limit := 50
+		if v := r.URL.Query().Get("limit"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 || n > 1000 {
+				writeJSON(w, 400, map[string]string{"error": "limit must be a whole number from 1 to 1000"})
+				return
+			}
+			limit = n
+		}
+		if _, err := s.Svc.Store.GetMonitor(r.Context(), id); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				writeJSON(w, 404, map[string]string{"error": "monitor not found"})
+				return
+			}
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		obs, err := s.Svc.History(r.Context(), id, limit)
 		if err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
+		}
+		if obs == nil {
+			obs = []domain.Observation{}
 		}
 		writeJSON(w, 200, obs)
 		return

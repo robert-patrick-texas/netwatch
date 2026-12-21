@@ -186,9 +186,9 @@ func TestCommandsAgainstDaemon(t *testing.T) {
 		t.Fatalf("status-page create: %d %q", code, out)
 	}
 
-	// The daemon answers null for an unknown id; the CLI prints an empty list.
-	if code, out, _ = runCLI(t, "history", "no-such-id"); code != ExitOK || strings.TrimSpace(out) != "[]" {
-		t.Fatalf("history of an unknown id: %d %q", code, out)
+	// The daemon answers 404 for an unknown id, and the CLI says so.
+	if code, _, errs := runCLI(t, "history", "no-such-id"); code != ExitFailed || !strings.Contains(errs, "monitor not found") {
+		t.Fatalf("history of an unknown id: %d %q", code, errs)
 	}
 
 	// A monitor that does not exist: the daemon answers 4xx or 5xx.

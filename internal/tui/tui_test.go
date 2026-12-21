@@ -177,7 +177,7 @@ func TestViewBeforeData(t *testing.T) {
 	if !v.AltScreen {
 		t.Fatal("AltScreen is off")
 	}
-	for _, want := range []string{"netwatch status  updated never\n", "connected\n", "(no monitors", "j/k move  p pause/resume  r refresh  q quit"} {
+	for _, want := range []string{"netwatch status  updated never\n", "connected\n", "(no monitors", "j/k move  p pause/resume  / filter  r refresh  q quit"} {
 		if !strings.Contains(v.Content, want) {
 			t.Errorf("view lacks %q:\n%s", want, v.Content)
 		}
@@ -421,8 +421,45 @@ func TestFilter(t *testing.T) {
 		t.Fatal("selected a row with no match")
 	}
 	m, _ = update(t, m, press("/"))
-	if m.filter != "" || len(m.filtered()) != 3 {
-		t.Fatalf("slash did not clear the filter: %q", m.filter)
+	if m.filter != "" || !m.typing || len(m.filtered()) != 3 {
+		t.Fatalf("slash did not start a new filter: %q typing=%v", m.filter, m.typing)
+	}
+}
+
+func TestTypeFilter(t *testing.T) {
+	m := withRows(t, sampleRows())
+	m, _ = update(t, m, press("/"))
+	for _, k := range []string{"d", "n", "q", "s"} { // q is text here, not quit
+		var cmd tea.Cmd
+		m, cmd = update(t, m, press(k))
+		if cmd != nil {
+			t.Fatalf("key %q while typing returned a command", k)
+		}
+	}
+	m, _ = update(t, m, tea.KeyPressMsg{Code: tea.KeyBackspace})
+	m, _ = update(t, m, tea.KeyPressMsg{Code: tea.KeyBackspace})
+	if m.filter != "dn" || !strings.Contains(content(m), "filter: dn_") {
+		t.Fatalf("typed filter = %q:\n%s", m.filter, content(m))
+	}
+	m, _ = update(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.typing || m.filter != "dn" {
+		t.Fatalf("enter: typing=%v filter=%q", m.typing, m.filter)
+	}
+	if f := m.filtered(); len(f) != 1 || f[0].Name != "dns-01" {
+		t.Fatalf("filtered = %+v", f)
+	}
+	if !strings.Contains(content(m), "filter: dn ") {
+		t.Fatalf("kept filter not shown:\n%s", content(m))
+	}
+	m, _ = update(t, m, press("/"))
+	m, _ = update(t, m, press("x"))
+	m, _ = update(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.typing || m.filter != "" || len(m.filtered()) != 3 {
+		t.Fatalf("esc: typing=%v filter=%q", m.typing, m.filter)
+	}
+	m, _ = update(t, m, press("/"))
+	if _, cmd := update(t, m, press("ctrl+c")); cmd == nil {
+		t.Fatal("ctrl+c while typing did not quit")
 	}
 }
 
