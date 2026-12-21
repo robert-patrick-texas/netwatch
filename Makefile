@@ -1,4 +1,4 @@
-# Provisional binary name — change BINARY and internal/buildinfo.Name together.
+# The binary's name; internal/buildinfo.Name holds the same name.
 BINARY ?= netwatch
 VERSION ?= $(shell cat VERSION)
 PREFIX ?= /usr/local

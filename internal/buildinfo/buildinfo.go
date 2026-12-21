@@ -1,8 +1,8 @@
-// Package buildinfo holds the provisional binary name and version.
-// Rename by changing Name and the Makefile BINARY variable together.
+// Package buildinfo holds the name and the version.
+// Name matches the Makefile's BINARY.
 package buildinfo
 
-// Name is the provisional binary / product name.
+// Name is the product's name, and the binary's.
 const Name = "netwatch"
 
 // Version is set at link time from the VERSION file, through

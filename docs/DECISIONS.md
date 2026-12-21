@@ -1,10 +1,11 @@
 # Decision log
 
-## D1 — Provisional binary name `netwatch`
+## D1 — The name is `netwatch`
 
-- **Rationale:** Short, descriptive, unused in this empty repo; easy to rename via `BINARY` / `buildinfo.Name`.
-- **Alternatives:** `availmon`, `pulsecheck`, `nwmon`.
-- **Reversal cost:** Low (Makefile, docs, install paths).
+**Decided 2026-12-21: the name is netwatch. It is no longer provisional.**
+
+- **Rationale:** Short and descriptive.
+- **Alternatives considered:** `availmon`, `pulsecheck`, `nwmon`.
 
 ## D2 — Apache-2.0 license
 
