@@ -1,9 +1,9 @@
 # Provisional binary name — change BINARY and internal/buildinfo.Name together.
 BINARY ?= netwatch
-VERSION ?= 0.4.0-m4
+VERSION ?= $(shell cat VERSION)
 PREFIX ?= /usr/local
 
-.PHONY: help check test-pg build static test vet race smoke bench package clean install
+.PHONY: help check test-pg build static test vet race smoke bench package deb dist outdated upgrade clean install
 
 help:          ## show these targets
 	@grep -hE '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*##/:/'
@@ -16,10 +16,10 @@ check:         ## what every change runs: gofmt, go vet, and every test with the
 	go vet ./...
 	go test -race -count=1 ./...
 
-build:
+build:         ## bin/netwatch, with the version from VERSION
 	go build -ldflags "-X netwatch/internal/buildinfo.Version=$(VERSION)" -o bin/$(BINARY) ./cmd/netwatch
 
-static:
+static:        ## bin/netwatch, static (CGO off), as the packages ship it
 	CGO_ENABLED=0 go build -ldflags "-s -w -X netwatch/internal/buildinfo.Version=$(VERSION)" -o bin/$(BINARY) ./cmd/netwatch
 	@file bin/$(BINARY) || true
 	@ldd bin/$(BINARY) 2>&1 || true
@@ -36,16 +36,27 @@ vet:
 race:
 	go test -race ./...
 
-smoke: build
+smoke: build   ## run the daemon, and the CLI and API against it
 	./scripts/smoke.sh
 
-bench: build
+bench: build   ## a short load run; writes docs/BENCH.md
 	./scripts/bench.sh
 
-package: static
+package: deb
+
+deb:           ## the .deb (nfpm, or its container image) and the install tarball, in dist/
 	./scripts/package-deb.sh
 
-clean:
+dist:          ## every release file in dist/, with SHA256SUMS; needs a clean tree
+	./scripts/dist.sh
+
+outdated:      ## modules that have a newer release
+	@go list -m -u -f '{{if .Update}}{{.Path}} {{.Version}} -> {{.Update.Version}}{{end}}' all
+
+upgrade:       ## take the newest release of every module, in its major version
+	go get -u ./... && go mod tidy
+
+clean:         ## remove bin/ and dist/
 	rm -rf bin dist
 
 install: build

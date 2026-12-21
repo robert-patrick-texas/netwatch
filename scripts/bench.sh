@@ -17,7 +17,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-make -C "$ROOT" build VERSION=0.4.0-m4-bench >/dev/null
+make -C "$ROOT" build VERSION=bench >/dev/null
 "$BIN" daemon --data-dir "$DATA" --http "$ADDR" --workers 64 &
 DAEMON_PID=$!
 for i in $(seq 1 40); do

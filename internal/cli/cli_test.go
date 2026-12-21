@@ -576,6 +576,9 @@ func TestUpdateCheckUsesMetadataURL(t *testing.T) {
 	}))
 	defer meta.Close()
 	clearEnv(t, "http://127.0.0.1:9")
+	old := buildinfo.Version
+	buildinfo.Version = "0.4.0" // a release build; a plain build says dev, older than any release
+	t.Cleanup(func() { buildinfo.Version = old })
 	code, out, errs := runCLI(t, "update", "--check-only", "--metadata-url", meta.URL)
 	var res struct {
 		Current         string `json:"current"`

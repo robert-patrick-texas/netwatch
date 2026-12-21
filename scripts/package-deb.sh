@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build a .deb via nfpm when available; otherwise produce a tarball install layout.
+# Build the install tarball, and the .deb with nfpm: the nfpm on PATH, else its
+# container image (NFPM_IMAGE), run with no network.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -7,22 +8,25 @@ cd "$ROOT"
 if [[ -z "${VERSION:-}" && -f VERSION ]]; then
   VERSION="$(tr -d '[:space:]' < VERSION)"
 fi
-VERSION="${VERSION:-0.4.0-m4}"
+VERSION="${VERSION:-dev}"
 export VERSION
 make static VERSION="$VERSION"
 chmod +x deploy/deb/postinst deploy/deb/prerm
+mkdir -p dist
+NFPM_IMAGE="${NFPM_IMAGE:-goreleaser/nfpm:v2.49.2}"
+# Expand ${VERSION} in nfpm.yaml into a file under dist/.
+sed "s/\${VERSION}/$VERSION/g" deploy/nfpm.yaml > dist/nfpm.yaml
 if command -v nfpm >/dev/null 2>&1; then
-  mkdir -p dist
-  # Expand ${VERSION} in nfpm.yaml into a file under dist/.
-  sed "s/\${VERSION}/$VERSION/g" deploy/nfpm.yaml > dist/nfpm.yaml
   nfpm package -f dist/nfpm.yaml -p deb -t dist/
-  rm -f dist/nfpm.yaml
-  ls -la dist/*.deb
-  echo "deb package written under dist/"
-  exit 0
+elif command -v docker >/dev/null 2>&1; then
+  docker run --rm --network none --user "$(id -u):$(id -g)" -v "$ROOT:/src" -w /src \
+    "$NFPM_IMAGE" package -f dist/nfpm.yaml -p deb -t dist/
+else
+  echo "nfpm and docker not found: no .deb, the tarball only" >&2
 fi
+rm -f dist/nfpm.yaml
 TARBALL="dist/netwatch-${VERSION}-linux-amd64.tgz"
-echo "nfpm not installed; writing $TARBALL"
+echo "writing $TARBALL"
 rm -rf dist/stage
 mkdir -p dist/stage/usr/bin dist/stage/usr/lib/systemd/system dist/stage/usr/share/doc/netwatch/examples
 install -m 0755 bin/netwatch dist/stage/usr/bin/netwatch
