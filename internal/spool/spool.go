@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
@@ -54,6 +55,8 @@ type Spool struct {
 	degraded  bool
 	full      bool
 	gap       bool
+	// truncated counts the bytes the last open cut from a bad tail.
+	truncated int64
 	stopSync  chan struct{}
 	syncWG    sync.WaitGroup
 }
@@ -94,7 +97,61 @@ func Open(dir string, opts *Options) (*Spool, error) {
 	return s, nil
 }
 
+var (
+	errBadMagic = errors.New("spool: bad frame magic")
+	errTorn     = errors.New("spool: torn frame")
+)
+
+// readFrame reads the whole frame at off; limit is the end of the data.
+// It returns io.EOF at limit, errBadMagic when the header does not start with
+// the magic, and errTorn when the frame is short, runs past limit, or fails
+// its CRC. It never allocates more than the data left before limit.
+func readFrame(r io.ReaderAt, off, limit int64) (hdr [frameHeaderLen]byte, seq uint64, frame []byte, err error) {
+	if off >= limit {
+		return hdr, 0, nil, io.EOF
+	}
+	if limit-off < frameHeaderLen {
+		return hdr, 0, nil, errTorn
+	}
+	if n, _ := r.ReadAt(hdr[:], off); n < frameHeaderLen {
+		return hdr, 0, nil, errTorn
+	}
+	if string(hdr[0:4]) != magic {
+		return hdr, 0, nil, errBadMagic
+	}
+	seq = binary.BigEndian.Uint64(hdr[4:12])
+	plen := int64(binary.BigEndian.Uint32(hdr[12:16]))
+	frameLen := frameHeaderLen + plen + frameCRCLen
+	if frameLen > limit-off {
+		return hdr, 0, nil, errTorn
+	}
+	frame = make([]byte, frameLen)
+	if _, err := r.ReadAt(frame, off); err != nil {
+		return hdr, 0, nil, errTorn
+	}
+	body := frame[:frameHeaderLen+plen]
+	if crc32.ChecksumIEEE(body) != binary.BigEndian.Uint32(frame[frameHeaderLen+plen:]) {
+		return hdr, 0, nil, errTorn
+	}
+	return hdr, seq, frame, nil
+}
+
+func framePayload(frame []byte) []byte {
+	return frame[frameHeaderLen : len(frame)-frameCRCLen]
+}
+
+func allZero(b []byte) bool {
+	for _, c := range b {
+		if c != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Spool) recoverOnOpen() error {
+	// A missing or unreadable checkpoint counts as 0: every frame replays.
+	// Replay is safe to repeat, as the store ignores a known observation ID.
 	if b, err := os.ReadFile(filepath.Join(s.dir, "checkpoint.json")); err == nil {
 		_ = json.Unmarshal(b, &s.check)
 	}
@@ -102,62 +159,28 @@ func (s *Spool) recoverOnOpen() error {
 	if err != nil {
 		return err
 	}
-	s.size = fi.Size()
+	limit := fi.Size()
 	var lastGood int64
-	var maxSeq uint64
-	off := int64(0)
+	var maxSeq, firstSeq uint64
 	for {
-		var hdr [frameHeaderLen]byte
-		n, err := s.f.ReadAt(hdr[:], off)
-		if n == 0 && (err == io.EOF || err == nil) {
+		hdr, seq, frame, err := readFrame(s.f, lastGood, limit)
+		if err == io.EOF {
 			break
 		}
-		if n < frameHeaderLen {
-			_ = s.f.Truncate(lastGood)
-			s.size = lastGood
-			break
+		if errors.Is(err, errBadMagic) && lastGood == 0 && !allZero(hdr[:]) {
+			// Not a spool at all: refuse, and keep the file for the operator.
+			s.degraded = true
+			return fmt.Errorf("spool corrupt magic at 0 in %s", s.path)
 		}
-		if string(hdr[0:4]) != magic {
-			// Zero-filled or torn tail: truncate to last good frame.
-			// All-zero header at offset 0 (empty reclaim + power loss) is treated as
-			// an empty log, not fatal corruption — daemon can start cleanly.
-			allZero := true
-			for _, b := range hdr[:] {
-				if b != 0 {
-					allZero = false
-					break
-				}
-			}
-			_ = s.f.Truncate(lastGood)
-			s.size = lastGood
-			if lastGood == 0 && off == 0 && !allZero {
-				s.degraded = true
-				return fmt.Errorf("spool corrupt magic at %d", off)
-			}
-			break
-		}
-		seq := binary.BigEndian.Uint64(hdr[4:12])
-		plen := binary.BigEndian.Uint32(hdr[12:16])
-		frameLen := int64(frameHeaderLen) + int64(plen) + frameCRCLen
-		buf := make([]byte, plen+frameCRCLen)
-		n2, err := s.f.ReadAt(buf, off+int64(frameHeaderLen))
-		if err != nil || n2 < len(buf) {
-			_ = s.f.Truncate(lastGood)
-			s.size = lastGood
-			break
-		}
-		want := binary.BigEndian.Uint32(buf[plen:])
-		crcIn := append(append([]byte{}, hdr[:]...), buf[:plen]...)
-		if crc32.ChecksumIEEE(crcIn) != want {
-			_ = s.f.Truncate(lastGood)
-			s.size = lastGood
-			break
+		if err != nil {
+			break // a torn, zero-filled or bad tail: cut below
 		}
 		var obs domain.Observation
-		if err := json.Unmarshal(buf[:plen], &obs); err != nil {
-			_ = s.f.Truncate(lastGood)
-			s.size = lastGood
+		if err := json.Unmarshal(framePayload(frame), &obs); err != nil {
 			break
+		}
+		if firstSeq == 0 {
+			firstSeq = seq
 		}
 		if seq > maxSeq {
 			maxSeq = seq
@@ -165,12 +188,24 @@ func (s *Spool) recoverOnOpen() error {
 		if seq > s.check.Seq {
 			s.seqByID[obs.ID] = seq
 		}
-		lastGood = off + frameLen
-		off = lastGood
+		lastGood += int64(len(frame))
+	}
+	if lastGood < limit {
+		if err := s.f.Truncate(lastGood); err != nil {
+			return fmt.Errorf("spool truncate bad tail: %w", err)
+		}
+		s.truncated = limit - lastGood
 	}
 	s.size = lastGood
 	if _, err := s.f.Seek(s.size, io.SeekStart); err != nil {
 		return err
+	}
+	// Reclaim drops only frames at or below the checkpoint. So when the first
+	// frame left is above checkpoint+1 (the checkpoint file was lost), every
+	// frame before it was committed. Without this, the checkpoint could never
+	// advance again, and Reclaim could never free space.
+	if firstSeq > s.check.Seq+1 {
+		s.check = CheckpointMeta{Seq: firstSeq - 1}
 	}
 	// After Reclaim empties the log, maxSeq is 0 but checkpoint may be high —
 	// never reuse seqs ≤ checkpoint or Replay/Reclaim will skip new records.
@@ -183,6 +218,14 @@ func (s *Spool) recoverOnOpen() error {
 		s.nextSeq = 1
 	}
 	return nil
+}
+
+// Truncated returns the bytes that Open cut from a torn or bad tail of the log.
+// Frames in those bytes are lost. Zero means the log was clean.
+func (s *Spool) Truncated() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.truncated
 }
 
 func (s *Spool) syncLoop() {
@@ -241,7 +284,6 @@ func (s *Spool) Accept(_ context.Context, obs domain.Observation) (domain.Observ
 		return "", fmt.Errorf("spool full")
 	}
 	seq := s.nextSeq
-	s.nextSeq++
 	var hdr [frameHeaderLen]byte
 	copy(hdr[0:4], magic)
 	binary.BigEndian.PutUint64(hdr[4:12], seq)
@@ -250,18 +292,19 @@ func (s *Spool) Accept(_ context.Context, obs domain.Observation) (domain.Observ
 	var crcBuf [4]byte
 	binary.BigEndian.PutUint32(crcBuf[:], crc32.ChecksumIEEE(crcIn))
 
-	if _, err := s.f.Write(hdr[:]); err != nil {
+	frame := make([]byte, 0, need)
+	frame = append(frame, hdr[:]...)
+	frame = append(frame, payload...)
+	frame = append(frame, crcBuf[:]...)
+	if _, err := s.f.Write(frame); err != nil {
 		s.degraded = true
+		// Cut a partial frame, so later frames do not sit behind a torn one.
+		// The seq is not used, so the checkpoint can still advance past it.
+		_ = s.f.Truncate(s.size)
+		_, _ = s.f.Seek(s.size, io.SeekStart)
 		return "", err
 	}
-	if _, err := s.f.Write(payload); err != nil {
-		s.degraded = true
-		return "", err
-	}
-	if _, err := s.f.Write(crcBuf[:]); err != nil {
-		s.degraded = true
-		return "", err
-	}
+	s.nextSeq++
 	s.size += need
 	s.seqByID[obs.ID] = seq
 	s.full = false
@@ -278,6 +321,7 @@ func (s *Spool) Commit(_ context.Context, id domain.ObservationID) error {
 	}
 	s.committed[seq] = id
 	delete(s.seqByID, id)
+	before := s.check.Seq
 	for {
 		next := s.check.Seq + 1
 		oid, ok := s.committed[next]
@@ -287,6 +331,9 @@ func (s *Spool) Commit(_ context.Context, id domain.ObservationID) error {
 		s.check.Seq = next
 		s.check.ID = oid
 		delete(s.committed, next)
+	}
+	if s.check.Seq == before {
+		return nil // nothing new is contiguous yet
 	}
 	return s.writeCheckpointLocked()
 }
@@ -306,7 +353,37 @@ func (s *Spool) writeCheckpointLocked() error {
 		_ = tf.Sync()
 		_ = tf.Close()
 	}
-	return os.Rename(tmp, final)
+	if err := os.Rename(tmp, final); err != nil {
+		return err
+	}
+	return syncDir(s.dir)
+}
+
+// syncDir makes a rename in dir durable.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
+// writeFileSync writes data to path and syncs it before it returns.
+func writeFileSync(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // Checkpoint returns the contiguous committed metadata.
@@ -338,6 +415,8 @@ func (s *Spool) GapExposed() bool {
 }
 
 // Replay returns observations with seq > checkpoint (uncommitted tail).
+// It also returns frames committed out of order, as the checkpoint has not
+// passed them yet; the store ignores an observation ID it already has.
 func (s *Spool) Replay(_ context.Context) ([]domain.Observation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -347,36 +426,22 @@ func (s *Spool) Replay(_ context.Context) ([]domain.Observation, error) {
 	}
 	defer f.Close()
 	var out []domain.Observation
-	off := int64(0)
-	for {
-		var hdr [frameHeaderLen]byte
-		n, err := f.ReadAt(hdr[:], off)
-		if n < frameHeaderLen {
+	for off := int64(0); ; {
+		_, seq, frame, err := readFrame(f, off, s.size)
+		if err == io.EOF || errors.Is(err, errTorn) {
 			break
 		}
-		if string(hdr[0:4]) != magic {
-			return out, fmt.Errorf("spool corrupt magic")
-		}
-		seq := binary.BigEndian.Uint64(hdr[4:12])
-		plen := binary.BigEndian.Uint32(hdr[12:16])
-		buf := make([]byte, plen+frameCRCLen)
-		if _, err := f.ReadAt(buf, off+int64(frameHeaderLen)); err != nil {
-			break
-		}
-		want := binary.BigEndian.Uint32(buf[plen:])
-		crcIn := append(append([]byte{}, hdr[:]...), buf[:plen]...)
-		if crc32.ChecksumIEEE(crcIn) != want {
-			break
+		if err != nil {
+			return out, fmt.Errorf("spool corrupt magic at %d", off)
 		}
 		var obs domain.Observation
-		if err := json.Unmarshal(buf[:plen], &obs); err != nil {
+		if err := json.Unmarshal(framePayload(frame), &obs); err != nil {
 			return out, err
 		}
 		if seq > s.check.Seq {
 			out = append(out, obs)
 		}
-		off += int64(frameHeaderLen) + int64(plen) + frameCRCLen
-		_ = err
+		off += int64(len(frame))
 	}
 	return out, nil
 }
@@ -396,12 +461,13 @@ func (s *Spool) Sync() error {
 	return nil
 }
 
-// Reclaim truncates the log prefix through the contiguous checkpoint by rewriting the tail.
-// For M2 tests with small files this is acceptable; production may use a segment scheme later.
+// Reclaim drops the frames at or below the contiguous checkpoint. It writes
+// the frames it keeps to a new file, syncs it, and renames it over the log.
+// It rewrites the whole tail, which suits small logs; a large log would need segments.
 func (s *Spool) Reclaim(_ context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.check.Seq == 0 {
+	if s.check.Seq == 0 || s.f == nil {
 		return nil
 	}
 	f, err := os.Open(s.path)
@@ -410,38 +476,34 @@ func (s *Spool) Reclaim(_ context.Context) error {
 	}
 	defer f.Close()
 	var keep []byte
-	off := int64(0)
-	for {
-		var hdr [frameHeaderLen]byte
-		n, err := f.ReadAt(hdr[:], off)
-		if n < frameHeaderLen {
-			break
-		}
-		seq := binary.BigEndian.Uint64(hdr[4:12])
-		plen := binary.BigEndian.Uint32(hdr[12:16])
-		frameLen := int64(frameHeaderLen) + int64(plen) + frameCRCLen
-		frame := make([]byte, frameLen)
-		if _, err := f.ReadAt(frame, off); err != nil {
-			break
+	for off := int64(0); ; {
+		_, seq, frame, err := readFrame(f, off, s.size)
+		if err != nil {
+			break // io.EOF; Open already cut any bad tail
 		}
 		if seq > s.check.Seq {
 			keep = append(keep, frame...)
 		}
-		off += frameLen
-		_ = err
+		off += int64(len(frame))
 	}
 	tmp := s.path + ".rewr"
-	if err := os.WriteFile(tmp, keep, 0o640); err != nil {
+	if err := writeFileSync(tmp, keep); err != nil {
 		return err
 	}
-	_ = s.f.Close()
 	if err := os.Rename(tmp, s.path); err != nil {
-		return err
+		return err // the old log stays open and in use
 	}
+	_ = syncDir(s.dir)
+	old := s.f
 	nf, err := os.OpenFile(s.path, os.O_RDWR, 0o640)
 	if err != nil {
+		// Writes to the old file would be lost: stop accepting.
+		_ = old.Close()
+		s.f = nil
+		s.degraded = true
 		return err
 	}
+	_ = old.Close()
 	s.f = nf
 	s.size = int64(len(keep))
 	if _, err := s.f.Seek(s.size, io.SeekStart); err != nil {
