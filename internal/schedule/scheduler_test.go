@@ -304,7 +304,7 @@ func TestTickNoOverlapCountsMissedWork(t *testing.T) {
 	}
 }
 
-func TestTickFullPoolDropsSlotOnce(t *testing.T) {
+func TestTickFullPoolRetriesWithoutCounting(t *testing.T) {
 	p := &fakeProbe{block: make(chan struct{}), started: make(chan struct{}, 8)}
 	s, clk, st := newTestScheduler(t, 1, p)
 	addMonitor(t, st, "m1", nil)
@@ -313,23 +313,30 @@ func TestTickFullPoolDropsSlotOnce(t *testing.T) {
 	ctx := context.Background()
 	s.tick(ctx, sem)
 	clk.Advance(10 * time.Second)
-	s.tick(ctx, sem) // one monitor takes the only worker, the other is dropped
+	s.tick(ctx, sem) // one monitor takes the only worker, the other waits
 	<-p.started
-	s.tick(ctx, sem) // later ticks in the same slot do not retry or count again
+	s.tick(ctx, sem) // waiting is not missed work
+	s.tick(ctx, sem)
+	if got := s.Metrics.MissedWork.Load(); got != 0 {
+		t.Fatalf("missed work while waiting for a worker = %d, want 0", got)
+	}
+	// The next slot: the running monitor overlaps it (1 missed); the waiting
+	// monitor's first slot has now ended with no check, but it still has no worker.
+	clk.Advance(10 * time.Second)
+	s.tick(ctx, sem)
 	s.tick(ctx, sem)
 	if got := s.Metrics.MissedWork.Load(); got != 1 {
 		t.Fatalf("missed work = %d, want 1", got)
 	}
 	close(p.block)
 	s.wg.Wait()
-	if p.calls() != 1 {
-		t.Fatalf("checks = %d, want 1", p.calls())
-	}
-	// Next slot: the worker is free again, so one more check runs.
-	clk.Advance(10 * time.Second)
+	// A worker is free: the waiting monitor runs now and counts its lost slot.
 	tickOnce(s, sem)
 	if p.calls() != 2 {
 		t.Fatalf("checks = %d, want 2", p.calls())
+	}
+	if got := s.Metrics.MissedWork.Load(); got != 2 {
+		t.Fatalf("missed work = %d, want 2", got)
 	}
 }
 
@@ -502,6 +509,55 @@ func TestStateChangeCallback(t *testing.T) {
 	as, err := st.GetAlertState(ctx, "m1")
 	if err != nil || as.State != domain.StateHealthy {
 		t.Fatalf("alert state = %+v err=%v", as, err)
+	}
+}
+
+// alertStateErrStore fails alert state reads or writes; the rest goes to the real store.
+type alertStateErrStore struct {
+	store.Store
+	getErr, putErr error
+}
+
+func (a alertStateErrStore) GetAlertState(ctx context.Context, id domain.MonitorID) (domain.AlertState, error) {
+	if a.getErr != nil {
+		return domain.AlertState{}, a.getErr
+	}
+	return a.Store.GetAlertState(ctx, id)
+}
+
+func (a alertStateErrStore) PutAlertState(ctx context.Context, s domain.AlertState) error {
+	if a.putErr != nil {
+		return a.putErr
+	}
+	return a.Store.PutAlertState(ctx, s)
+}
+
+func TestAlertStateReadErrorIsNotAFalseRecovery(t *testing.T) {
+	p := &fakeProbe{}
+	s, _, st := newTestScheduler(t, 4, p)
+	addMonitor(t, st, "m1", nil)
+	ctx := context.Background()
+	down := domain.AlertState{MonitorID: "m1", State: domain.StateDown, ConsecutiveFail: 5, LastAt: t0}
+	if err := st.PutAlertState(ctx, down); err != nil {
+		t.Fatal(err)
+	}
+	s.Store = alertStateErrStore{Store: st, getErr: errors.New("db busy")}
+	called := false
+	s.OnStateChange = func(context.Context, domain.Monitor, domain.CheckState, domain.CheckState, string) { called = true }
+	if _, err := s.RunOnce(ctx, "m1"); err != nil {
+		t.Fatal(err)
+	}
+	if called {
+		t.Fatal("one OK after a failed state read reported a state change")
+	}
+	got, err := st.GetAlertState(ctx, "m1")
+	if err != nil || got.State != domain.StateDown {
+		t.Fatalf("stored state = %+v err=%v, want down", got, err)
+	}
+	// A failed write is logged; the check still returns its observation.
+	s.Store = alertStateErrStore{Store: st, putErr: errors.New("disk full")}
+	if obs, err := s.RunOnce(ctx, "m1"); err != nil || obs.Outcome != domain.OutcomeOK {
+		t.Fatalf("obs=%+v err=%v", obs, err)
 	}
 }
 

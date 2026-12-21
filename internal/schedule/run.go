@@ -146,16 +146,13 @@ func (s *Scheduler) persist(parent context.Context, m domain.Monitor, obs domain
 		return fmt.Errorf("store apply: %w", err)
 	}
 	if !obs.CollectorSelf {
-		prev, _ := s.Store.GetAlertState(writeCtx, m.ID)
-		st := domain.ApplyObservation(prev, obs, m.FailThreshold, m.RecoverThreshold)
-		_ = s.Store.PutAlertState(writeCtx, st)
-		// Always update local state counters; notify/incident suppressed under maint/pause in HandleStateChange.
-		if s.OnStateChange != nil && prev.State != st.State {
-			// Refresh monitor in case MaintenanceUntil/Paused changed mid-flight.
-			if latest, err := s.Store.GetMonitor(writeCtx, m.ID); err == nil {
-				m = latest
-			}
-			s.OnStateChange(writeCtx, m, prev.State, st.State, obs.Message)
+		prev, err := s.Store.GetAlertState(writeCtx, m.ID)
+		if err != nil {
+			// Without the stored counters the thresholds would restart from zero
+			// and could report a false recovery. Leave the state as it is.
+			s.Log.Error("alert state read", "err", err, "monitor", m.ID)
+		} else {
+			s.advanceState(writeCtx, m, prev, obs)
 		}
 	}
 	// Roll up into 1m bucket when store supports it.
@@ -163,10 +160,28 @@ func (s *Scheduler) persist(parent context.Context, m domain.Monitor, obs domain
 		MergeRollup(ctx context.Context, b domain.LatencyBucket) error
 	}); ok {
 		start, end := rollup.Align1m(obs.FinishedAt)
-		_ = ru.MergeRollup(writeCtx, rollup.FromObservation(m.ID, start, end, obs))
+		if err := ru.MergeRollup(writeCtx, rollup.FromObservation(m.ID, start, end, obs)); err != nil {
+			s.Log.Error("rollup merge", "err", err, "monitor", m.ID)
+		}
 	}
 	if err := s.Spool.Commit(writeCtx, id); err != nil {
 		s.Log.Error("spool commit", "err", err)
 	}
 	return nil
+}
+
+// advanceState applies obs to the alert state and reports a change of state.
+func (s *Scheduler) advanceState(writeCtx context.Context, m domain.Monitor, prev domain.AlertState, obs domain.Observation) {
+	st := domain.ApplyObservation(prev, obs, m.FailThreshold, m.RecoverThreshold)
+	if err := s.Store.PutAlertState(writeCtx, st); err != nil {
+		s.Log.Error("alert state write", "err", err, "monitor", m.ID)
+	}
+	// Notify and incidents are suppressed under maintenance or pause in HandleStateChange.
+	if s.OnStateChange != nil && prev.State != st.State {
+		// Refresh monitor in case MaintenanceUntil/Paused changed mid-flight.
+		if latest, err := s.Store.GetMonitor(writeCtx, m.ID); err == nil {
+			m = latest
+		}
+		s.OnStateChange(writeCtx, m, prev.State, st.State, obs.Message)
+	}
 }

@@ -51,7 +51,7 @@ type Monitor struct {
 	// IntervalNs explicit override; 0 = unset (inherit).
 	IntervalNs int64 `json:"interval_ns,omitempty"`
 	TimeoutNs  int64 `json:"timeout_ns,omitempty"` // 0 = min(interval, 10s) default at runtime
-	// SpreadN: 1 = single probe; >1 spread mode (M2 full; M1 accepts but runs first probe only if >1).
+	// SpreadN: 0 or 1 = single probe; >1 = spread mode, N probes across each interval.
 	SpreadN          int        `json:"spread_n,omitempty"`
 	FailThreshold    int        `json:"fail_threshold,omitempty"`
 	RecoverThreshold int        `json:"recover_threshold,omitempty"`

@@ -4,7 +4,7 @@
 
 - Allowed intervals: 10s, 30s, 1m, 5m, 10m, 15m. Default **1m**.
 - Stable phase offset: `fnv64a(monitorID) % interval`, so restarts do not herd. The scheduler looks every 200 ms, so a check can start up to 200 ms after its slot begins.
-- Bounded worker pool (default 64). There is no queue: when every worker is busy, the check for that slot is dropped and counted once as **missed work**.
+- Bounded worker pool (default 64). There is no queue: when every worker is busy, the monitor tries again on the next tick. A slot that ends with no check counts once as **missed work**.
 - Per-check deadline = `min(interval, timeout)`. The timeout is 10 s unless the monitor sets `timeout_ns`. No API, CLI or import field sets `timeout_ns` yet. The HTTP probe also stops each request at 10 s.
 - No overlapping executions of the same monitor: while a check still runs, each slot it overlaps is skipped and counted once as missed work.
 - The scheduler keeps the start lag of the last check (how long after its slot it started). The service does not export it yet.

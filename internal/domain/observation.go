@@ -35,7 +35,8 @@ type Observation struct {
 	SpoolSeq uint64 `json:"spool_seq,omitempty"`
 }
 
-// EffectiveInterval resolves monitor → nearest group → default.
+// EffectiveValue is a monitor's interval after inheritance: the monitor's own,
+// else the nearest group's, else the default. Source says which.
 type EffectiveValue struct {
 	Interval time.Duration `json:"interval"`
 	Source   string        `json:"source"` // monitor|group:<id>|default

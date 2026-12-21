@@ -153,9 +153,7 @@ func (s *Scheduler) tick(ctx context.Context, sem chan struct{}) {
 			s.mu.Unlock()
 			continue
 		}
-		if slot > prev+1 {
-			s.Metrics.MissedWork.Add(slot - prev - 1)
-		}
+		missed := slot - prev - 1 // slots that ended with no check
 		s.running[m.ID] = true
 		s.lastSlot[m.ID] = slot
 		s.mu.Unlock()
@@ -163,12 +161,16 @@ func (s *Scheduler) tick(ctx context.Context, sem chan struct{}) {
 		select {
 		case sem <- struct{}{}:
 		default:
-			// Pool full: drop this slot and count it once. Later ticks do not retry it.
-			s.Metrics.MissedWork.Add(1)
+			// Pool full: try again on the next tick. Count nothing yet: a slot
+			// counts as missed only when it has ended with no check.
 			s.mu.Lock()
 			delete(s.running, m.ID)
+			s.lastSlot[m.ID] = prev
 			s.mu.Unlock()
 			continue
+		}
+		if missed > 0 {
+			s.Metrics.MissedWork.Add(missed)
 		}
 		s.Metrics.ScheduleLagNs.Store(now.Sub(slotStart(m.ID, slot, ev.Interval)).Nanoseconds())
 
