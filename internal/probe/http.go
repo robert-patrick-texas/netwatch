@@ -8,8 +8,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"netwatch/internal/domain"
@@ -20,20 +22,31 @@ type HTTPProbe struct {
 	Client *http.Client
 }
 
+// headerKey carries the name of the monitor's custom header to CheckRedirect.
+type headerKey struct{}
+
 func NewHTTPProbe() *HTTPProbe {
 	return &HTTPProbe{Client: &http.Client{
-		Timeout: 10 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
-				return fmt.Errorf("too many redirects")
-			}
-			// Do not forward Authorization on cross-host redirects.
-			if len(via) > 0 && via[0].URL.Host != req.URL.Host {
-				req.Header.Del("Authorization")
-			}
-			return nil
-		},
+		Timeout:       10 * time.Second,
+		CheckRedirect: checkRedirect,
 	}}
+}
+
+// checkRedirect follows at most 5 redirects. On a redirect to another host
+// (or port) it drops the credentials: Authorization, Cookie and the monitor's
+// custom header, which may hold an API key.
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return fmt.Errorf("too many redirects")
+	}
+	if len(via) > 0 && via[0].URL.Host != req.URL.Host {
+		req.Header.Del("Authorization")
+		req.Header.Del("Cookie")
+		if name, ok := req.Context().Value(headerKey{}).(string); ok && name != "" {
+			req.Header.Del(name)
+		}
+	}
+	return nil
 }
 
 func (p *HTTPProbe) Type() domain.CheckType { return domain.CheckHTTP }
@@ -69,9 +82,20 @@ func (p *HTTPProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.
 	if h := spec.Params["header"]; h != "" {
 		// format: Name:Value
 		if i := strings.IndexByte(h, ':'); i > 0 {
-			req.Header.Set(strings.TrimSpace(h[:i]), strings.TrimSpace(h[i+1:]))
+			name := strings.TrimSpace(h[:i])
+			req.Header.Set(name, strings.TrimSpace(h[i+1:]))
+			req = req.WithContext(context.WithValue(req.Context(), headerKey{}, name))
 		}
 	}
+	// Record the address the final connection used, not a fresh DNS answer.
+	var remoteIP atomic.Value
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			if a, ok := info.Conn.RemoteAddr().(*net.TCPAddr); ok {
+				remoteIP.Store(a.IP.String())
+			}
+		},
+	}))
 	if a := spec.Params["authorization"]; a != "" {
 		req.Header.Set("Authorization", a)
 	}
@@ -80,7 +104,15 @@ func (p *HTTPProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.
 	}
 	wantStatus := 200
 	if s := spec.Params["expect_status"]; s != "" {
-		wantStatus, _ = strconv.Atoi(s)
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 100 || n > 999 {
+			obs.Outcome = domain.OutcomeError
+			obs.Message = fmt.Sprintf("bad expect_status %q", s)
+			obs.FinishedAt = time.Now().UTC()
+			obs.ElapsedNs = time.Since(startMono).Nanoseconds()
+			return obs, nil
+		}
+		wantStatus = n
 	}
 
 	resp, err := p.Client.Do(req)
@@ -91,7 +123,9 @@ func (p *HTTPProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.
 			obs.Outcome = domain.OutcomeTimeout
 			obs.Timeouts = 1
 		} else {
-			obs.Outcome = domain.OutcomeError
+			// Refused, unresolvable, bad certificate, too many redirects:
+			// the target failed, as in the TCP and TLS probes.
+			obs.Outcome = domain.OutcomeFail
 		}
 		obs.Message = err.Error()
 		return obs, nil
@@ -99,22 +133,17 @@ func (p *HTTPProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	obs.HTTPStatus = resp.StatusCode
-	if host := req.URL.Hostname(); host != "" {
-		if ips, err := net.DefaultResolver.LookupIPAddr(ctx, host); err == nil && len(ips) > 0 {
-			obs.ResolvedIP = ips[0].IP.String()
-		}
+	if ip, ok := remoteIP.Load().(string); ok {
+		obs.ResolvedIP = ip
 	}
-	obs.RTTsNs = []int64{obs.ElapsedNs}
-	obs.OK = 1
+	// RTTs are for successful checks only; OK and RTTsNs are set at the end.
 	if resp.StatusCode != wantStatus {
-		obs.OK = 0
 		obs.Outcome = domain.OutcomeFail
 		obs.Message = fmt.Sprintf("status %d want %d", resp.StatusCode, wantStatus)
 		return obs, nil
 	}
 	if kw := spec.Params["expect_keyword"]; kw != "" {
 		if !strings.Contains(string(body), kw) {
-			obs.OK = 0
 			obs.Outcome = domain.OutcomeFail
 			obs.Message = "keyword not found"
 			return obs, nil
@@ -124,18 +153,18 @@ func (p *HTTPProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.
 		want := spec.Params["expect_json_value"]
 		got, ok := jsonPathString(body, path)
 		if !ok {
-			obs.OK = 0
 			obs.Outcome = domain.OutcomeFail
 			obs.Message = "json path not found: " + path
 			return obs, nil
 		}
 		if want != "" && got != want {
-			obs.OK = 0
 			obs.Outcome = domain.OutcomeFail
 			obs.Message = fmt.Sprintf("json %s=%q want %q", path, got, want)
 			return obs, nil
 		}
 	}
+	obs.OK = 1
+	obs.RTTsNs = []int64{obs.ElapsedNs}
 	obs.Outcome = domain.OutcomeOK
 	return obs, nil
 }

@@ -43,6 +43,14 @@ func (p *ICMPProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.
 		return obs, nil
 	}
 	obs.ResolvedIP = ipAddr.String()
+	if ipAddr.To4() == nil {
+		// Only ICMPv4 echo is built. Say so instead of failing on the IPv4 socket.
+		obs.Outcome = domain.OutcomeError
+		obs.Message = "icmp: IPv6 targets are not supported"
+		obs.FinishedAt = time.Now().UTC()
+		obs.ElapsedNs = time.Since(startMono).Nanoseconds()
+		return obs, nil
+	}
 
 	c, network, err := openICMP()
 	if err != nil {

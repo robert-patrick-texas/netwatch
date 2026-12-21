@@ -2,6 +2,7 @@ package probe
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"netwatch/internal/domain"
@@ -32,9 +33,7 @@ func CheckSpread(ctx context.Context, p Probe, spec domain.MonitorSpec) (domain.
 		StartedAt: time.Now().UTC(),
 	}
 	var rtts []int64
-	var jitterNs int64
-	var prevRTT int64
-	havePrev := false
+	degraded := false
 
 	for i := 0; i < n; i++ {
 		if ctx.Err() != nil {
@@ -59,6 +58,12 @@ func CheckSpread(ctx context.Context, p Probe, spec domain.MonitorSpec) (domain.
 		pctx, cancel := context.WithTimeout(ctx, perTimeout)
 		one, err := p.Check(pctx, spec)
 		cancel()
+		if errors.Is(ctx.Err(), context.Canceled) && (err != nil || one.Outcome == domain.OutcomeTimeout) {
+			// Shutdown cut this probe short. It has no result, so it does not
+			// count as a target timeout.
+			agg.NeverAttempted += n - i
+			break
+		}
 		agg.Sent++
 		if err != nil {
 			agg.Timeouts++
@@ -68,18 +73,7 @@ func CheckSpread(ctx context.Context, p Probe, spec domain.MonitorSpec) (domain.
 		case domain.OutcomeOK:
 			agg.OK++
 			if len(one.RTTsNs) > 0 {
-				rtt := one.RTTsNs[0]
-				rtts = append(rtts, rtt)
-				// RFC 3550 interarrival jitter (abs diff of successive RTTs), nanoseconds.
-				if havePrev {
-					d := rtt - prevRTT
-					if d < 0 {
-						d = -d
-					}
-					jitterNs += (d - jitterNs) / 16
-				}
-				prevRTT = rtt
-				havePrev = true
+				rtts = append(rtts, one.RTTsNs[0])
 			}
 			if one.ResolvedIP != "" {
 				agg.ResolvedIP = one.ResolvedIP
@@ -90,7 +84,8 @@ func CheckSpread(ctx context.Context, p Probe, spec domain.MonitorSpec) (domain.
 		case domain.OutcomeTimeout:
 			agg.Timeouts++
 		case domain.OutcomeDegraded:
-			agg.OK++ // partial credit; overall may still be degraded
+			agg.OK++ // the target answered; the window is at best degraded
+			degraded = true
 			rtts = append(rtts, one.RTTsNs...)
 		default:
 			// fail/error count as lost (no RTT)
@@ -104,10 +99,14 @@ func CheckSpread(ctx context.Context, p Probe, spec domain.MonitorSpec) (domain.
 	}
 done:
 	agg.RTTsNs = rtts
-	agg.JitterNs = jitterNs
+	// RFC 3550 interarrival jitter over every successful RTT, in nanoseconds.
+	agg.JitterNs = JitterNs(rtts)
 	agg.FinishedAt = time.Now().UTC()
 	agg.ElapsedNs = time.Since(start).Nanoseconds()
 	agg.Outcome = classifySpread(agg)
+	if agg.Outcome == domain.OutcomeOK && degraded {
+		agg.Outcome = domain.OutcomeDegraded
+	}
 	return agg, nil
 }
 
@@ -130,7 +129,9 @@ func classifySpread(o domain.Observation) domain.Outcome {
 	return domain.OutcomeDegraded
 }
 
-// JitterNs returns RFC3550-style jitter accumulated during CheckSpread (exported for tests via recompute).
+// JitterNs returns the RFC 3550 interarrival jitter of successive RTTs:
+// J += (|D| - J) / 16, where D is the difference of two successive RTTs.
+// Integer nanoseconds; fewer than two RTTs give 0.
 func JitterNs(rtts []int64) int64 {
 	var j, prev int64
 	for i, rtt := range rtts {

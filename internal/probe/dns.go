@@ -35,9 +35,11 @@ func (p *DNSProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.O
 		addr := netutil.JoinHostPort(server, "53")
 		resolver = &net.Resolver{
 			PreferGo: true,
+			// Keep the network the resolver asks for: it retries a truncated
+			// UDP answer over TCP.
 			Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
 				d := net.Dialer{}
-				return d.DialContext(ctx, "udp", addr)
+				return d.DialContext(ctx, network, addr)
 			},
 		}
 	}
@@ -68,9 +70,13 @@ func (p *DNSProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.O
 		err = e
 		addrs = txts
 	default:
-		ips, e := resolver.LookupHost(ctx, name)
-		err = e
-		addrs = ips
+		// Other types (MX, NS, ...) would need their own lookups. Do not
+		// answer them with A records: that would pass a check it never made.
+		obs.Outcome = domain.OutcomeError
+		obs.Message = fmt.Sprintf("unsupported qtype %q (use A, AAAA, ANY, CNAME or TXT)", qtype)
+		obs.FinishedAt = time.Now().UTC()
+		obs.ElapsedNs = time.Since(startMono).Nanoseconds()
+		return obs, nil
 	}
 
 	obs.FinishedAt = time.Now().UTC()
@@ -88,8 +94,6 @@ func (p *DNSProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.O
 		obs.Message = "no answers"
 		return obs, nil
 	}
-	obs.OK = 1
-	obs.RTTsNs = []int64{obs.ElapsedNs}
 	obs.ResolvedIP = addrs[0]
 	obs.Message = fmt.Sprintf("%s=%s", qtype, strings.Join(addrs, ","))
 	if expect := spec.Params["expect"]; expect != "" {
@@ -110,11 +114,12 @@ func (p *DNSProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.O
 		}
 		if !found {
 			obs.Outcome = domain.OutcomeFail
-			obs.OK = 0
 			obs.Message = fmt.Sprintf("expected %q in %v", expect, addrs)
 			return obs, nil
 		}
 	}
+	obs.OK = 1
+	obs.RTTsNs = []int64{obs.ElapsedNs}
 	obs.Outcome = domain.OutcomeOK
 	return obs, nil
 }

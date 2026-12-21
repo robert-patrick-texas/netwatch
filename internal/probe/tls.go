@@ -48,7 +48,11 @@ func (p *TLSProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.O
 	if err := conn.HandshakeContext(ctx); err != nil {
 		obs.FinishedAt = time.Now().UTC()
 		obs.ElapsedNs = time.Since(startMono).Nanoseconds()
-		obs.Outcome = domain.OutcomeFail
+		if ctx.Err() != nil || isTimeout(err) {
+			obs.Outcome, obs.Timeouts = domain.OutcomeTimeout, 1
+		} else {
+			obs.Outcome = domain.OutcomeFail
+		}
 		obs.Message = err.Error()
 		return obs, nil
 	}
@@ -57,7 +61,9 @@ func (p *TLSProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.O
 	obs.ElapsedNs = time.Since(startMono).Nanoseconds()
 	obs.RTTsNs = []int64{obs.ElapsedNs}
 	obs.OK = 1
-	obs.ResolvedIP = host
+	if ra, ok := raw.RemoteAddr().(*net.TCPAddr); ok {
+		obs.ResolvedIP = ra.IP.String()
+	}
 
 	warnDays := 14
 	if v := spec.Params["warn_days"]; v != "" {
@@ -68,7 +74,7 @@ func (p *TLSProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.O
 	if len(state.PeerCertificates) == 0 {
 		obs.Outcome = domain.OutcomeFail
 		obs.Message = "no peer certificates"
-		obs.OK = 0
+		obs.OK, obs.RTTsNs = 0, nil
 		return obs, nil
 	}
 	cert := state.PeerCertificates[0]
@@ -76,7 +82,7 @@ func (p *TLSProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.O
 	obs.Message = fmt.Sprintf("not_after=%s left=%s", cert.NotAfter.UTC().Format(time.RFC3339), left.Round(time.Hour))
 	if left <= 0 {
 		obs.Outcome = domain.OutcomeFail
-		obs.OK = 0
+		obs.OK, obs.RTTsNs = 0, nil
 		obs.Message = "certificate expired: " + obs.Message
 		return obs, nil
 	}

@@ -44,13 +44,16 @@ func (p *SSHProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.O
 	obs.FinishedAt = time.Now().UTC()
 	obs.ElapsedNs = time.Since(startMono).Nanoseconds()
 	if err != nil {
-		obs.Outcome = domain.OutcomeFail
+		if ctx.Err() != nil || isTimeout(err) {
+			obs.Outcome, obs.Timeouts = domain.OutcomeTimeout, 1
+		} else {
+			obs.Outcome = domain.OutcomeFail
+		}
 		obs.Message = "banner read: " + err.Error()
 		return obs, nil
 	}
 	banner := strings.TrimSpace(line)
 	obs.Message = banner
-	obs.RTTsNs = []int64{obs.ElapsedNs}
 	if !strings.HasPrefix(banner, "SSH-") {
 		obs.Outcome = domain.OutcomeFail
 		obs.Message = "unexpected banner: " + banner
@@ -62,6 +65,7 @@ func (p *SSHProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.O
 		return obs, nil
 	}
 	obs.OK = 1
+	obs.RTTsNs = []int64{obs.ElapsedNs}
 	obs.Outcome = domain.OutcomeOK
 	return obs, nil
 }
