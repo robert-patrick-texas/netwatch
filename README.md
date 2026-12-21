@@ -1,10 +1,10 @@
 # netwatch
 
-Single-binary Linux network availability monitor: daemon, CLI, SSH TUI, and embedded web UI.
+Single-binary Linux network availability monitor: daemon, CLI, terminal UI (it works over SSH), and embedded web UI.
 
 **Provisional name:** `netwatch` (rename via `Makefile` `BINARY` + `internal/buildinfo.Name`).  
 **License:** Apache-2.0 (provisional).  
-**Status:** before its first release. See `docs/ROADMAP.md`, `docs/INSTALL.md` and `docs/PARITY.md`.
+**Status:** 0.1.0, the first release. See `CHANGELOG.md`, `docs/ROADMAP.md`, `docs/INSTALL.md` and `docs/PARITY.md`.
 
 ## Quick start
 
@@ -31,17 +31,22 @@ Public status pages: `status-page create --slug ops --title Ops --public --monit
 ## Build
 
 ```bash
-make build && make test && make vet
-./scripts/smoke.sh
-./scripts/bench.sh          # scaled profile; BENCH_N=1000 for full
-./scripts/package-deb.sh    # .deb via nfpm or layout tarball
+make check      # gofmt, go vet, every test with the race detector
+make test-pg    # the store's tests on a local PostgreSQL too
+make smoke      # the daemon, then the CLI and API against it
+make dist       # the release files in dist/, with SHA256SUMS
+make help       # every target
+./scripts/bench.sh    # scaled profile; BENCH_N=1000 for full
 ```
+
+The rules for changing it are in `AGENTS.md`.
 
 ## Docs
 
 - `docs/ARCHITECTURE.md` — packages and boundaries  
 - `docs/INSTALL.md` / `docs/BACKUP.md` / `docs/TLS.md` / `docs/UPDATE.md`  
-- `docs/MEASUREMENT.md` — SLA / rollups  
+- `docs/MEASUREMENT.md` — probes, states, SLA and rollups  
+- `docs/SPOOL.md` — the spool and its failure modes  
 - `docs/PARITY.md` — CLI / API / web / TUI matrix  
 - `docs/ROADMAP.md` — next, not done yet, and done  
 - `docs/DECISIONS.md` — the decisions, with their reasons  
