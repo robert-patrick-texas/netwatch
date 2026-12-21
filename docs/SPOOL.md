@@ -31,14 +31,14 @@ database has it.
 
 | Condition | What the code does |
 |---|---|
-| Database write fails | The frame stays in the spool and the checkpoint stops before it. The daemon retries each minute (`replayPending`), and at start. A replayed observation is not added to the 1m and 15m buckets or to the alert state. |
+| Database write fails | The frame stays in the spool and the checkpoint stops before it. The daemon retries each minute (`replayPending`), and at start. A replayed observation is added to its 1m bucket (and a compacted 15m bucket) in the same transaction as its row, so it counts once. It is not applied to the alert state. |
 | Spool full | `Accept` refuses and sets `full`, `gap` and `degraded`. `full` and `gap` clear when `Reclaim` frees space. `degraded` stays set until the daemon restarts. |
 | Write error (disk full) | `Accept` returns the error and sets `degraded`. It cuts any partial frame from the log. The failed record uses no sequence number, so the checkpoint can still move. |
 | Log is not a spool | When the first header is neither the `NWSP` magic nor all zeros, `Open` refuses. It leaves the file as it is, for the operator. |
 | Torn, zero-filled or bad tail | `Open` cuts the log at the last good frame. A frame that is short, runs past the end of the file, or fails its CRC ends the log. Good frames after a bad one are lost too. `Truncated()` returns the number of bytes cut. |
-| Unclean restart | `Open` keeps every good frame. Frames above the checkpoint replay. **Not built:** the daemon does not raise a collector incident for the restart, and it does not log `Truncated()`. |
+| Unclean restart | `Open` keeps every good frame. Frames above the checkpoint replay. The daemon logs a warning with the bytes `Open` cut. **Not built:** the daemon does not raise a collector incident for the restart. |
 | Checkpoint lost or unreadable | The checkpoint counts as 0, so every frame in the log replays. When the log starts above checkpoint+1 (after a reclaim), the checkpoint restarts just below the first frame. |
-| Replay | `Replay` returns the frames above the checkpoint. That includes frames committed out of order before a restart. The store ignores an ID it already has, so a replay adds no row twice. |
+| Replay | `Replay` returns the frames above the checkpoint. That includes frames committed out of order before a restart. The store ignores an ID it already has, so a replay adds no row, and no bucket sample, twice. |
 
 ## Outage tolerance
 

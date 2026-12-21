@@ -787,6 +787,10 @@ func caseOutbox(t *testing.T, st fullStore) {
 	enq("d", base.Add(-time.Second), ptr(base))
 	enq("e", base.Add(-time.Second), nil)
 	must(t, st.MarkOutboxDeadLetter(ctx, "e", base, "gave up"))
+	// The dead letter counts as the last attempt.
+	if n, err := store.OutboxAttempts(ctx, st, "e"); err != nil || n != 1 {
+		t.Errorf("attempts after dead letter = %d, %v; want 1", n, err)
+	}
 	due := func(now time.Time) []string {
 		t.Helper()
 		list, err := st.ListDueOutbox(ctx, now, 0)

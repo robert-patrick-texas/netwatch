@@ -27,6 +27,7 @@ import (
 	"netwatch/internal/notify"
 	"netwatch/internal/probe"
 	"netwatch/internal/proxytrust"
+	"netwatch/internal/rollup"
 	"netwatch/internal/schedule"
 	"netwatch/internal/spool"
 	"netwatch/internal/store"
@@ -160,6 +161,9 @@ func run(parent context.Context, args []string, errOut io.Writer) int {
 		return 1
 	}
 	defer sp.Close()
+	if n := sp.Truncated(); n > 0 {
+		log.Warn("spool: cut a torn or bad tail at start", "bytes", n)
+	}
 
 	replayPending := func() {
 		pending, err := sp.Replay(context.Background())
@@ -168,7 +172,7 @@ func run(parent context.Context, args []string, errOut io.Writer) int {
 			return
 		}
 		for _, obs := range pending {
-			if err := st.ApplyObservation(context.Background(), obs); err != nil {
+			if err := applyReplayed(context.Background(), st, obs); err != nil {
 				log.Warn("replay apply", "err", err, "id", obs.ID)
 				continue
 			}
@@ -389,4 +393,18 @@ func defaultDataDir() string {
 		return filepath.Join(os.TempDir(), "netwatch-data")
 	}
 	return filepath.Join(home, ".local", "share", "netwatch")
+}
+
+// applyReplayed stores an observation replayed from the spool. Where the store
+// can, it adds the observation to its 1m bucket in the same step, so a replay
+// counts once in the buckets. The alert state is not replayed.
+func applyReplayed(ctx context.Context, st store.Store, obs domain.Observation) error {
+	if ar, ok := st.(interface {
+		ApplyObservationRollup(context.Context, domain.Observation, domain.LatencyBucket) (bool, error)
+	}); ok {
+		start, end := rollup.Align1m(obs.FinishedAt)
+		_, err := ar.ApplyObservationRollup(ctx, obs, rollup.FromObservation(obs.MonitorID, start, end, obs))
+		return err
+	}
+	return st.ApplyObservation(ctx, obs)
 }

@@ -293,7 +293,7 @@ func (s *SQLite) MarkOutboxRetry(ctx context.Context, id string, attempts int, n
 }
 
 func (s *SQLite) MarkOutboxDeadLetter(ctx context.Context, id string, at time.Time, lastErr string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE notify_outbox SET dead_lettered_at=?, last_error=?, attempts=attempts WHERE id=?`,
+	_, err := s.db.ExecContext(ctx, `UPDATE notify_outbox SET dead_lettered_at=?, last_error=?, attempts=attempts+1 WHERE id=?`,
 		at.UTC().Format(sqlTimeFormat), lastErr, id)
 	return err
 }

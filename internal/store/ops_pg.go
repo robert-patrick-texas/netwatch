@@ -240,7 +240,7 @@ func (p *Postgres) MarkOutboxRetry(ctx context.Context, id string, attempts int,
 }
 
 func (p *Postgres) MarkOutboxDeadLetter(ctx context.Context, id string, at time.Time, lastErr string) error {
-	_, err := p.db.ExecContext(ctx, `UPDATE notify_outbox SET dead_lettered_at=$1, last_error=$2 WHERE id=$3`,
+	_, err := p.db.ExecContext(ctx, `UPDATE notify_outbox SET dead_lettered_at=$1, last_error=$2, attempts=attempts+1 WHERE id=$3`,
 		at.UTC(), lastErr, id)
 	return err
 }
