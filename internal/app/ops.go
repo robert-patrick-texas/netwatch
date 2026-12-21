@@ -350,8 +350,12 @@ func (s *Service) ExpireMaintenance(ctx context.Context) ([]domain.MonitorID, er
 func (s *Service) ImportConfig(ctx context.Context, doc config.ImportDoc) ([]config.RowResult, error) {
 	var results []config.RowResult
 	// Groups first.
-	existingGroups, _ := s.Store.ListGroups(ctx)
+	existingGroups, err := s.Store.ListGroups(ctx)
+	if err != nil {
+		return nil, err
+	}
 	byName := map[string]domain.Group{}
+	planned := map[string]bool{} // groups a preview would create
 	for _, g := range existingGroups {
 		byName[g.Name] = g
 	}
@@ -365,22 +369,23 @@ func (s *Service) ImportConfig(ctx context.Context, doc config.ImportDoc) ([]con
 			results = append(results, config.RowResult{Kind: "group", Key: key, Action: "skip", Message: "exists"})
 			continue
 		}
-		if doc.Preview {
-			results = append(results, config.RowResult{Kind: "group", Key: key, Action: "create"})
-			continue
-		}
 		var parent domain.GroupID
 		if ig.Parent != "" {
-			if p, ok := byName[ig.Parent]; ok {
-				parent = p.ID
-			} else {
+			p, ok := byName[ig.Parent]
+			if !ok && !planned[ig.Parent] {
 				results = append(results, config.RowResult{Kind: "group", Key: key, Action: "error", Message: "parent not found"})
 				continue
 			}
+			parent = p.ID
 		}
 		iv, err := config.ParseInterval(ig.Interval)
 		if err != nil {
 			results = append(results, config.RowResult{Kind: "group", Key: key, Action: "error", Message: err.Error()})
+			continue
+		}
+		if doc.Preview {
+			planned[ig.Name] = true
+			results = append(results, config.RowResult{Kind: "group", Key: key, Action: "create"})
 			continue
 		}
 		g, err := s.CreateGroup(ctx, ig.Name, parent, iv)
@@ -392,8 +397,14 @@ func (s *Service) ImportConfig(ctx context.Context, doc config.ImportDoc) ([]con
 		results = append(results, config.RowResult{Kind: "group", Key: key, Action: "create"})
 	}
 
-	mons, _ := s.Store.ListMonitors(ctx)
-	eps, _ := s.Store.ListEndpoints(ctx)
+	mons, err := s.Store.ListMonitors(ctx)
+	if err != nil {
+		return nil, err
+	}
+	eps, err := s.Store.ListEndpoints(ctx)
+	if err != nil {
+		return nil, err
+	}
 	epByID := map[domain.EndpointID]domain.Endpoint{}
 	for _, e := range eps {
 		epByID[e.ID] = e
@@ -414,10 +425,6 @@ func (s *Service) ImportConfig(ctx context.Context, doc config.ImportDoc) ([]con
 			results = append(results, config.RowResult{Kind: "monitor", Key: key, Action: "skip", Message: "exists (idempotent)"})
 			continue
 		}
-		if doc.Preview {
-			results = append(results, config.RowResult{Kind: "monitor", Key: key, Action: "create"})
-			continue
-		}
 		iv, err := config.ParseInterval(im.Interval)
 		if err != nil {
 			results = append(results, config.RowResult{Kind: "monitor", Key: key, Action: "error", Message: err.Error()})
@@ -425,14 +432,26 @@ func (s *Service) ImportConfig(ctx context.Context, doc config.ImportDoc) ([]con
 		}
 		var gid domain.GroupID
 		if im.Group != "" {
-			if g, ok := byName[im.Group]; ok {
-				gid = g.ID
+			g, ok := byName[im.Group]
+			if !ok && !planned[im.Group] {
+				results = append(results, config.RowResult{Kind: "monitor", Key: key, Action: "error", Message: "group not found"})
+				continue
 			}
+			gid = g.ID
 		}
-		_, err = s.AddMonitor(ctx, AddMonitorRequest{
+		req := AddMonitorRequest{
 			Name: im.Name, Type: im.Type, Target: im.Target, Interval: iv,
 			SpreadN: im.SpreadN, Params: im.Params, GroupID: gid,
-		})
+		}
+		if doc.Preview {
+			if err := checkAddMonitor(req); err != nil {
+				results = append(results, config.RowResult{Kind: "monitor", Key: key, Action: "error", Message: err.Error()})
+				continue
+			}
+			results = append(results, config.RowResult{Kind: "monitor", Key: key, Action: "create"})
+			continue
+		}
+		_, err = s.AddMonitor(ctx, req)
 		if err != nil {
 			results = append(results, config.RowResult{Kind: "monitor", Key: key, Action: "error", Message: err.Error()})
 			continue

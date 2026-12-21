@@ -97,17 +97,25 @@ func (s *Service) EnsureRoot(ctx context.Context) (domain.GroupID, error) {
 	return "", fmt.Errorf("no root group")
 }
 
-func (s *Service) AddMonitor(ctx context.Context, req AddMonitorRequest) (domain.Monitor, error) {
+// checkAddMonitor checks the fields AddMonitor needs, before anything is stored.
+func checkAddMonitor(req AddMonitorRequest) error {
 	if req.Name == "" || req.Target == "" || req.Type == "" {
-		return domain.Monitor{}, fmt.Errorf("name, type, and target are required")
+		return fmt.Errorf("name, type, and target are required")
 	}
 	switch req.Type {
 	case domain.CheckHTTP, domain.CheckICMP, domain.CheckTCP, domain.CheckTLS, domain.CheckDNS, domain.CheckSSH:
 	default:
-		return domain.Monitor{}, fmt.Errorf("unsupported check type %q", req.Type)
+		return fmt.Errorf("unsupported check type %q", req.Type)
 	}
 	if !domain.ValidInterval(req.Interval) && req.Interval != 0 {
-		return domain.Monitor{}, fmt.Errorf("invalid interval %s", req.Interval)
+		return fmt.Errorf("invalid interval %s", req.Interval)
+	}
+	return nil
+}
+
+func (s *Service) AddMonitor(ctx context.Context, req AddMonitorRequest) (domain.Monitor, error) {
+	if err := checkAddMonitor(req); err != nil {
+		return domain.Monitor{}, err
 	}
 	gid := req.GroupID
 	if gid == "" {
