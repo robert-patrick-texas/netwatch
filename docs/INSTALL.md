@@ -13,6 +13,9 @@ sudo cp deploy/netwatch.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now netwatch
 ```
 
+ICMP checks use unprivileged ICMP sockets where `net.ipv4.ping_group_range` lets the `netwatch`
+group open them. Where it does not, uncomment the `CAP_NET_RAW` lines in the unit.
+
 Bootstrap the first admin token over the Unix socket (unit uses `--require-auth`):
 
 ```bash
