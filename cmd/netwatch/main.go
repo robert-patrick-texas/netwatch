@@ -11,13 +11,18 @@ import (
 )
 
 func main() {
-	args := os.Args[1:]
+	os.Exit(run(os.Args[1:]))
+}
+
+// run sends "daemon" and "tui" to their packages and every other command
+// to the CLI. It returns the exit code.
+func run(args []string) int {
 	if len(args) == 0 {
-		os.Exit(cli.Run(args))
+		return cli.Run(args)
 	}
 	switch args[0] {
 	case "daemon":
-		os.Exit(daemon.Run(args[1:]))
+		return daemon.Run(args[1:])
 	case "tui":
 		base := os.Getenv("NETWATCH_URL")
 		if base == "" {
@@ -25,9 +30,10 @@ func main() {
 		}
 		if err := tui.Run(base); err != nil {
 			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+			return 1
 		}
+		return 0
 	default:
-		os.Exit(cli.Run(args))
+		return cli.Run(args)
 	}
 }

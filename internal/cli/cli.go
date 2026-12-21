@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -17,6 +18,12 @@ import (
 	"netwatch/internal/buildinfo"
 	"netwatch/internal/domain"
 	"netwatch/internal/update"
+)
+
+// stdout and stderr are where commands write; tests replace them.
+var (
+	stdout io.Writer = os.Stdout
+	stderr io.Writer = os.Stderr
 )
 
 // Exit codes (stable).
@@ -30,14 +37,16 @@ const (
 // Run is the CLI entry when argv[1] is not "daemon" or "tui".
 func Run(args []string) int {
 	if len(args) == 0 {
-		return help(os.Stderr)
+		help(stderr)
+		return ExitUsage
 	}
 	base := apiBase(envOr("NETWATCH_URL", "http://"+buildinfo.DefaultHTTPAddr))
 	switch args[0] {
 	case "help", "-h", "--help":
-		return help(os.Stdout)
+		help(stdout)
+		return ExitOK
 	case "version":
-		fmt.Printf("%s %s\n", buildinfo.Name, buildinfo.Version)
+		fmt.Fprintf(stdout, "%s %s\n", buildinfo.Name, buildinfo.Version)
 		return ExitOK
 	case "status":
 		return cmdStatus(base, args[1:])
@@ -72,12 +81,13 @@ func Run(args []string) int {
 	case "update":
 		return cmdUpdate(args[1:])
 	default:
-		fmt.Fprintf(os.Stderr, "unknown command %q\n", args[0])
-		return help(os.Stderr)
+		fmt.Fprintf(stderr, "unknown command %q\n", args[0])
+		help(stderr)
+		return ExitUsage
 	}
 }
 
-func help(w io.Writer) int {
+func help(w io.Writer) {
 	fmt.Fprintf(w, `%s — network availability monitor
 
 Usage:
@@ -86,7 +96,7 @@ Usage:
   %s status [--json]    List monitor status
   %s add --name N --type http|icmp|tcp|tls|dns|ssh --target T [--interval 1m] [--spread-n N]
   %s check <monitor-id>
-  %s history <monitor-id> [--limit 20] [--json]
+  %s history <monitor-id> [--limit 20] [--json=false]
   %s avail <monitor-id> [--window 24h]
   %s buckets <monitor-id> [--kind 1m|15m] [--window 2h]
   %s pause|resume <monitor-id>
@@ -103,7 +113,44 @@ Usage:
 Env: NETWATCH_URL (default http://%s); NETWATCH_TOKEN for Bearer auth;
      NETWATCH_SOCK=/path/netwatch.sock uses Unix socket (peer-cred admin)
 `, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.Name, buildinfo.DefaultHTTPAddr)
+}
+
+// usage prints a one-line usage message and returns ExitUsage.
+func usage(line string) int {
+	fmt.Fprintf(stderr, "usage: %s %s\n", buildinfo.Name, line)
 	return ExitUsage
+}
+
+// unavailable reports a failed request to the daemon and returns ExitUnavailable.
+func unavailable(err error) int {
+	fmt.Fprintf(stderr, "cannot reach the daemon: %v\n(set NETWATCH_URL or NETWATCH_SOCK)\n", err)
+	return ExitUnavailable
+}
+
+// parseArgs parses flags that come before or after the operands, as the
+// help text shows them ("avail <monitor-id> --window 1h"). Go's flag
+// package alone stops at the first operand and would ignore the rest.
+func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
+	var operands []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, err
+		}
+		if fs.NArg() == 0 {
+			return operands, nil
+		}
+		operands = append(operands, fs.Arg(0))
+		args = fs.Args()[1:]
+	}
+}
+
+// monitorURL builds an API URL under /api/v1/monitors/<id>, with the id escaped.
+func monitorURL(base, id, rest string) string {
+	u := strings.TrimRight(base, "/") + "/api/v1/monitors/" + url.PathEscape(id)
+	if rest != "" {
+		u += "/" + rest
+	}
+	return u
 }
 
 func envOr(k, def string) string {
@@ -135,12 +182,12 @@ func apiBase(base string) string {
 	return base
 }
 
-func doReq(method, url, body string) (*http.Response, error) {
+func doReq(method, u, body string) (*http.Response, error) {
 	var rdr io.Reader
 	if body != "" {
 		rdr = strings.NewReader(body)
 	}
-	req, err := http.NewRequest(method, url, rdr)
+	req, err := http.NewRequest(method, u, rdr)
 	if err != nil {
 		return nil, err
 	}
@@ -156,12 +203,11 @@ func doReq(method, url, body string) (*http.Response, error) {
 func cmdHealth(base string) int {
 	resp, err := doReq(http.MethodGet, strings.TrimRight(base, "/")+"/api/v1/health", "")
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return ExitUnavailable
+		return unavailable(err)
 	}
 	defer resp.Body.Close()
-	io.Copy(os.Stdout, resp.Body)
-	fmt.Println()
+	io.Copy(stdout, resp.Body)
+	fmt.Fprintln(stdout)
 	if resp.StatusCode >= 400 {
 		return ExitFailed
 	}
@@ -169,25 +215,25 @@ func cmdHealth(base string) int {
 }
 
 func cmdToken(base string, args []string) int {
+	const use = "token create --name N --role viewer|operator|admin"
 	if len(args) < 1 || args[0] != "create" {
-		return ExitUsage
+		return usage(use)
 	}
 	fs := flag.NewFlagSet("token create", flag.ContinueOnError)
 	name := fs.String("name", "", "token name")
 	role := fs.String("role", "operator", "viewer|operator|admin")
-	fs.SetOutput(os.Stderr)
-	if err := fs.Parse(args[1:]); err != nil || *name == "" {
-		return ExitUsage
+	fs.SetOutput(stderr)
+	if err := fs.Parse(args[1:]); err != nil || *name == "" || fs.NArg() > 0 {
+		return usage(use)
 	}
 	body, _ := json.Marshal(map[string]string{"name": *name, "role": *role})
 	resp, err := doReq(http.MethodPost, strings.TrimRight(base, "/")+"/api/v1/tokens", string(body))
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return ExitUnavailable
+		return unavailable(err)
 	}
 	defer resp.Body.Close()
-	io.Copy(os.Stdout, resp.Body)
-	fmt.Println()
+	io.Copy(stdout, resp.Body)
+	fmt.Fprintln(stdout)
 	if resp.StatusCode >= 400 {
 		return ExitFailed
 	}
@@ -195,31 +241,38 @@ func cmdToken(base string, args []string) int {
 }
 
 func cmdImport(base string, args []string) int {
+	const use = "import [--preview] <file.yaml|json>"
 	preview := false
 	var file string
 	for _, a := range args {
-		if a == "--preview" {
+		switch {
+		case a == "--preview" || a == "-preview":
 			preview = true
-			continue
-		}
-		if !strings.HasPrefix(a, "-") {
+		case strings.HasPrefix(a, "-"):
+			fmt.Fprintf(stderr, "unknown flag %s\n", a)
+			return usage(use)
+		case file != "":
+			fmt.Fprintln(stderr, "only one file can be imported at a time")
+			return usage(use)
+		default:
 			file = a
 		}
 	}
 	if file == "" {
-		return ExitUsage
+		return usage(use)
 	}
 	raw, err := os.ReadFile(file)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(stderr, err)
 		return ExitFailed
 	}
-	url := strings.TrimRight(base, "/") + "/api/v1/import"
+	u := strings.TrimRight(base, "/") + "/api/v1/import"
 	if preview {
-		url += "?preview=1"
+		u += "?preview=1"
 	}
-	req, err := http.NewRequest(http.MethodPost, url, strings.NewReader(string(raw)))
+	req, err := http.NewRequest(http.MethodPost, u, strings.NewReader(string(raw)))
 	if err != nil {
+		fmt.Fprintln(stderr, err)
 		return ExitFailed
 	}
 	req.Header.Set("Content-Type", "application/yaml")
@@ -228,30 +281,47 @@ func cmdImport(base string, args []string) int {
 	}
 	resp, err := client().Do(req)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return ExitUnavailable
+		return unavailable(err)
 	}
 	defer resp.Body.Close()
-	io.Copy(os.Stdout, resp.Body)
-	fmt.Println()
+	b, _ := io.ReadAll(resp.Body)
+	fmt.Fprintln(stdout, strings.TrimSpace(string(b)))
 	if resp.StatusCode >= 400 {
+		return ExitFailed
+	}
+	// The daemon answers 200 even when some rows fail, so count them here.
+	var rep struct {
+		Results []struct {
+			Action string `json:"action"`
+		} `json:"results"`
+	}
+	_ = json.Unmarshal(b, &rep)
+	failed := 0
+	for _, r := range rep.Results {
+		if r.Action == "error" {
+			failed++
+		}
+	}
+	if failed > 0 {
+		fmt.Fprintf(stderr, "%d of %d rows failed\n", failed, len(rep.Results))
 		return ExitFailed
 	}
 	return ExitOK
 }
 
 func cmdStatusPage(base string, args []string) int {
+	const use = "status-page create --slug S --title T [--public] [--monitors id,id]"
 	if len(args) < 1 || args[0] != "create" {
-		return ExitUsage
+		return usage(use)
 	}
 	fs := flag.NewFlagSet("status-page create", flag.ContinueOnError)
 	slug := fs.String("slug", "", "url slug")
 	title := fs.String("title", "", "title")
 	pub := fs.Bool("public", false, "publish publicly")
 	mons := fs.String("monitors", "", "comma-separated monitor ids")
-	fs.SetOutput(os.Stderr)
-	if err := fs.Parse(args[1:]); err != nil || *slug == "" || *title == "" {
-		return ExitUsage
+	fs.SetOutput(stderr)
+	if err := fs.Parse(args[1:]); err != nil || *slug == "" || *title == "" || fs.NArg() > 0 {
+		return usage(use)
 	}
 	var ids []string
 	if *mons != "" {
@@ -262,12 +332,11 @@ func cmdStatusPage(base string, args []string) int {
 	})
 	resp, err := doReq(http.MethodPost, strings.TrimRight(base, "/")+"/api/v1/status-pages", string(body))
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return ExitUnavailable
+		return unavailable(err)
 	}
 	defer resp.Body.Close()
-	io.Copy(os.Stdout, resp.Body)
-	fmt.Println()
+	io.Copy(stdout, resp.Body)
+	fmt.Fprintln(stdout)
 	if resp.StatusCode >= 400 {
 		return ExitFailed
 	}
@@ -277,33 +346,32 @@ func cmdStatusPage(base string, args []string) int {
 func cmdStatus(base string, args []string) int {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "JSON output")
-	fs.SetOutput(io.Discard)
-	if err := fs.Parse(args); err != nil {
-		return ExitUsage
+	fs.SetOutput(stderr)
+	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
+		return usage("status [--json]")
 	}
 	resp, err := doReq(http.MethodGet, strings.TrimRight(base, "/")+"/api/v1/status", "")
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return ExitUnavailable
+		return unavailable(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		io.Copy(os.Stderr, resp.Body)
+		io.Copy(stderr, resp.Body)
 		return ExitFailed
 	}
 	var rows []app.StatusRow
 	if err := json.NewDecoder(resp.Body).Decode(&rows); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(stderr, err)
 		return ExitFailed
 	}
 	if *asJSON {
-		enc := json.NewEncoder(os.Stdout)
+		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(rows)
 		return ExitOK
 	}
 	if len(rows) == 0 {
-		fmt.Println("no monitors")
+		fmt.Fprintln(stdout, "no monitors")
 		return ExitOK
 	}
 	for _, r := range rows {
@@ -322,17 +390,19 @@ func cmdStatus(base string, args []string) int {
 		if r.LastRTTNs > 0 {
 			rtt = fmt.Sprintf("%.1fms", float64(r.LastRTTNs)/1e6)
 		}
-		fmt.Printf("%-8s %-20s %-6s %-28s %-8s rtt=%-8s src=%-12s %s%s\n",
+		fmt.Fprintf(stdout, "%-8s %-20s %-6s %-28s %-8s rtt=%-8s src=%-12s %s%s\n",
 			r.MonitorID, trunc(r.Name, 20), r.Type, trunc(r.Target, 28), r.State, rtt, r.IntervalSource, col, flags)
 	}
 	return ExitOK
 }
 
+// trunc cuts s to n characters (runes, not bytes) and marks the cut with "…".
 func trunc(s string, n int) string {
-	if len(s) <= n {
+	r := []rune(s)
+	if len(r) <= n {
 		return s
 	}
-	return s[:n-1] + "…"
+	return string(r[:n-1]) + "…"
 }
 
 func cmdAdd(base string, args []string) int {
@@ -343,16 +413,20 @@ func cmdAdd(base string, args []string) int {
 	interval := fs.String("interval", "", "10s|30s|1m|5m|10m|15m")
 	spreadN := fs.Int("spread-n", 1, "probes per interval (1=single, >1=spread)")
 	expect := fs.Int("expect-status", 200, "expected HTTP status")
-	fs.SetOutput(os.Stderr)
+	fs.SetOutput(stderr)
 	if err := fs.Parse(args); err != nil {
 		return ExitUsage
 	}
+	if fs.NArg() > 0 {
+		fmt.Fprintln(stderr, "unexpected argument", fs.Arg(0))
+		return ExitUsage
+	}
 	if *name == "" || *target == "" {
-		fmt.Fprintln(os.Stderr, "--name and --target required")
+		fmt.Fprintln(stderr, "--name and --target required")
 		return ExitUsage
 	}
 	if *spreadN < 1 {
-		fmt.Fprintln(os.Stderr, "--spread-n must be >= 1")
+		fmt.Fprintln(stderr, "--spread-n must be >= 1")
 		return ExitUsage
 	}
 	req := app.AddMonitorRequest{
@@ -365,7 +439,7 @@ func cmdAdd(base string, args []string) int {
 	if *interval != "" {
 		d, err := time.ParseDuration(*interval)
 		if err != nil || !domain.ValidInterval(d) {
-			fmt.Fprintln(os.Stderr, "invalid --interval")
+			fmt.Fprintln(stderr, "invalid --interval")
 			return ExitUsage
 		}
 		req.Interval = d
@@ -373,42 +447,50 @@ func cmdAdd(base string, args []string) int {
 	body, _ := json.Marshal(req)
 	resp, err := doReq(http.MethodPost, strings.TrimRight(base, "/")+"/api/v1/monitors", string(body))
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return ExitUnavailable
+		return unavailable(err)
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 400 {
-		fmt.Fprintln(os.Stderr, string(b))
+		fmt.Fprintln(stderr, string(b))
 		return ExitFailed
 	}
 	var m domain.Monitor
-	_ = json.Unmarshal(b, &m)
-	fmt.Printf("created monitor %s\n", m.ID)
-	// Immediate check
-	cr, err := doReq(http.MethodPost, strings.TrimRight(base, "/")+"/api/v1/monitors/"+string(m.ID)+"/check", "")
-	if err == nil {
-		defer cr.Body.Close()
-		var obs domain.Observation
-		_ = json.NewDecoder(cr.Body).Decode(&obs)
-		fmt.Printf("observation %s outcome=%s rtt_ns=%v msg=%s\n", obs.ID, obs.Outcome, obs.RTTsNs, obs.Message)
+	if err := json.Unmarshal(b, &m); err != nil || m.ID == "" {
+		fmt.Fprintf(stderr, "unexpected reply from the daemon: %s\n", strings.TrimSpace(string(b)))
+		return ExitFailed
 	}
+	fmt.Fprintf(stdout, "created monitor %s\n", m.ID)
+	// Run one check now. The monitor exists either way, so a failed check
+	// is reported on stderr and the exit code stays ExitOK.
+	cr, err := doReq(http.MethodPost, monitorURL(base, string(m.ID), "check"), "")
+	if err != nil {
+		fmt.Fprintf(stderr, "first check not run: %v\n", err)
+		return ExitOK
+	}
+	defer cr.Body.Close()
+	cb, _ := io.ReadAll(cr.Body)
+	if cr.StatusCode >= 400 {
+		fmt.Fprintf(stderr, "first check failed: %s\n", strings.TrimSpace(string(cb)))
+		return ExitOK
+	}
+	var obs domain.Observation
+	_ = json.Unmarshal(cb, &obs)
+	fmt.Fprintf(stdout, "observation %s outcome=%s rtt_ns=%v msg=%s\n", obs.ID, obs.Outcome, obs.RTTsNs, obs.Message)
 	return ExitOK
 }
 
 func cmdCheck(base string, args []string) int {
-	if len(args) < 1 {
-		return ExitUsage
+	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+		return usage("check <monitor-id>")
 	}
-	id := args[0]
-	resp, err := doReq(http.MethodPost, strings.TrimRight(base, "/")+"/api/v1/monitors/"+id+"/check", "")
+	resp, err := doReq(http.MethodPost, monitorURL(base, args[0], "check"), "")
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return ExitUnavailable
+		return unavailable(err)
 	}
 	defer resp.Body.Close()
-	io.Copy(os.Stdout, resp.Body)
-	fmt.Println()
+	io.Copy(stdout, resp.Body)
+	fmt.Fprintln(stdout)
 	if resp.StatusCode >= 400 {
 		return ExitFailed
 	}
@@ -416,47 +498,73 @@ func cmdCheck(base string, args []string) int {
 }
 
 func cmdHistory(base string, args []string) int {
+	const use = "history <monitor-id> [--limit 20] [--json=false]"
 	fs := flag.NewFlagSet("history", flag.ContinueOnError)
-	limit := fs.Int("limit", 20, "max rows")
-	asJSON := fs.Bool("json", true, "JSON output")
-	fs.SetOutput(os.Stderr)
-	if err := fs.Parse(args); err != nil || fs.NArg() < 1 {
-		return ExitUsage
+	limit := fs.Int("limit", 20, "max rows (the daemon returns the newest 50 at most)")
+	asJSON := fs.Bool("json", true, "JSON output; --json=false prints a table")
+	fs.SetOutput(stderr)
+	ops, err := parseArgs(fs, args)
+	if err != nil || len(ops) != 1 {
+		return usage(use)
 	}
-	id := fs.Arg(0)
-	_ = limit
-	resp, err := doReq(http.MethodGet, strings.TrimRight(base, "/")+"/api/v1/monitors/"+id, "")
+	if *limit < 1 {
+		fmt.Fprintln(stderr, "--limit must be >= 1")
+		return usage(use)
+	}
+	resp, err := doReq(http.MethodGet, monitorURL(base, ops[0], ""), "")
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return ExitUnavailable
+		return unavailable(err)
 	}
 	defer resp.Body.Close()
-	if !*asJSON {
-		io.Copy(os.Stdout, resp.Body)
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 400 {
+		fmt.Fprintln(stderr, strings.TrimSpace(string(b)))
+		return ExitFailed
+	}
+	// Keep each row as the daemon sent it, so JSON output loses no field.
+	var rows []json.RawMessage
+	if err := json.Unmarshal(b, &rows); err != nil {
+		fmt.Fprintf(stderr, "unexpected reply from the daemon: %v\n", err)
+		return ExitFailed
+	}
+	if len(rows) > *limit {
+		rows = rows[:*limit]
+	}
+	if *asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(rows)
 		return ExitOK
 	}
-	io.Copy(os.Stdout, resp.Body)
-	fmt.Println()
+	if len(rows) == 0 {
+		fmt.Fprintln(stdout, "no observations")
+		return ExitOK
+	}
+	for _, raw := range rows {
+		var o domain.Observation
+		_ = json.Unmarshal(raw, &o)
+		fmt.Fprintf(stdout, "%s %-8s sent=%d ok=%d %s\n",
+			o.StartedAt.UTC().Format(time.RFC3339), o.Outcome, o.Sent, o.OK, o.Message)
+	}
 	return ExitOK
 }
 
 func cmdAvail(base string, args []string) int {
 	fs := flag.NewFlagSet("avail", flag.ContinueOnError)
 	window := fs.String("window", "24h", "lookback window")
-	fs.SetOutput(os.Stderr)
-	if err := fs.Parse(args); err != nil || fs.NArg() < 1 {
-		return ExitUsage
+	fs.SetOutput(stderr)
+	ops, err := parseArgs(fs, args)
+	if err != nil || len(ops) != 1 {
+		return usage("avail <monitor-id> [--window 24h]")
 	}
-	id := fs.Arg(0)
-	url := fmt.Sprintf("%s/api/v1/monitors/%s/availability?window=%s", strings.TrimRight(base, "/"), id, *window)
-	resp, err := doReq(http.MethodGet, url, "")
+	u := monitorURL(base, ops[0], "availability") + "?window=" + url.QueryEscape(*window)
+	resp, err := doReq(http.MethodGet, u, "")
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return ExitUnavailable
+		return unavailable(err)
 	}
 	defer resp.Body.Close()
-	io.Copy(os.Stdout, resp.Body)
-	fmt.Println()
+	io.Copy(stdout, resp.Body)
+	fmt.Fprintln(stdout)
 	if resp.StatusCode >= 400 {
 		return ExitFailed
 	}
@@ -467,20 +575,19 @@ func cmdBuckets(base string, args []string) int {
 	fs := flag.NewFlagSet("buckets", flag.ContinueOnError)
 	kind := fs.String("kind", "1m", "1m|15m")
 	window := fs.String("window", "2h", "lookback window")
-	fs.SetOutput(os.Stderr)
-	if err := fs.Parse(args); err != nil || fs.NArg() < 1 {
-		return ExitUsage
+	fs.SetOutput(stderr)
+	ops, err := parseArgs(fs, args)
+	if err != nil || len(ops) != 1 {
+		return usage("buckets <monitor-id> [--kind 1m|15m] [--window 2h]")
 	}
-	id := fs.Arg(0)
-	url := fmt.Sprintf("%s/api/v1/monitors/%s/buckets?kind=%s&window=%s", strings.TrimRight(base, "/"), id, *kind, *window)
-	resp, err := doReq(http.MethodGet, url, "")
+	q := url.Values{"kind": {*kind}, "window": {*window}}
+	resp, err := doReq(http.MethodGet, monitorURL(base, ops[0], "buckets")+"?"+q.Encode(), "")
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return ExitUnavailable
+		return unavailable(err)
 	}
 	defer resp.Body.Close()
-	io.Copy(os.Stdout, resp.Body)
-	fmt.Println()
+	io.Copy(stdout, resp.Body)
+	fmt.Fprintln(stdout)
 	if resp.StatusCode >= 400 {
 		return ExitFailed
 	}
@@ -488,17 +595,16 @@ func cmdBuckets(base string, args []string) int {
 }
 
 func cmdPost(base string, args []string, action string) int {
-	if len(args) < 1 {
-		return ExitUsage
+	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+		return usage(action + " <monitor-id>")
 	}
-	resp, err := doReq(http.MethodPost, strings.TrimRight(base, "/")+"/api/v1/monitors/"+args[0]+"/"+action, "")
+	resp, err := doReq(http.MethodPost, monitorURL(base, args[0], action), "")
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return ExitUnavailable
+		return unavailable(err)
 	}
 	defer resp.Body.Close()
-	io.Copy(os.Stdout, resp.Body)
-	fmt.Println()
+	io.Copy(stdout, resp.Body)
+	fmt.Fprintln(stdout)
 	if resp.StatusCode >= 400 {
 		return ExitFailed
 	}
@@ -521,32 +627,36 @@ func cmdMaint(base string, args []string) int {
 		case strings.HasPrefix(a, "--for="):
 			forDur = strings.TrimPrefix(a, "--for=")
 		case strings.HasPrefix(a, "-"):
-			fmt.Fprintf(os.Stderr, "unknown flag %s\n", a)
+			fmt.Fprintf(stderr, "unknown flag %s\n", a)
 			return ExitUsage
 		default:
 			if id == "" {
 				id = a
 			} else {
-				fmt.Fprintln(os.Stderr, "unexpected argument", a)
+				fmt.Fprintln(stderr, "unexpected argument", a)
 				return ExitUsage
 			}
 		}
 	}
 	if id == "" {
+		return usage("maint <monitor-id> --for 1h | --clear")
+	}
+	// The daemon falls back to 1h on a bad duration, so check it here.
+	if d, err := time.ParseDuration(forDur); err != nil || d <= 0 {
+		fmt.Fprintf(stderr, "invalid --for %q: use a positive duration such as 30m or 2h\n", forDur)
 		return ExitUsage
 	}
-	url := strings.TrimRight(base, "/") + "/api/v1/monitors/" + id + "/maintenance?duration=" + forDur
+	q := url.Values{"duration": {forDur}}
 	if clear {
-		url += "&clear=1"
+		q.Set("clear", "1")
 	}
-	resp, err := doReq(http.MethodPost, url, "")
+	resp, err := doReq(http.MethodPost, monitorURL(base, id, "maintenance")+"?"+q.Encode(), "")
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return ExitUnavailable
+		return unavailable(err)
 	}
 	defer resp.Body.Close()
-	io.Copy(os.Stdout, resp.Body)
-	fmt.Println()
+	io.Copy(stdout, resp.Body)
+	fmt.Fprintln(stdout)
 	if resp.StatusCode >= 400 {
 		return ExitFailed
 	}
@@ -557,16 +667,16 @@ func cmdBackup(args []string) int {
 	fs := flag.NewFlagSet("backup", flag.ContinueOnError)
 	dataDir := fs.String("data-dir", "", "daemon data directory")
 	out := fs.String("out", "", "output .tgz path")
-	fs.SetOutput(os.Stderr)
+	fs.SetOutput(stderr)
 	if err := fs.Parse(args); err != nil || *dataDir == "" || *out == "" {
-		fmt.Fprintln(os.Stderr, "usage: netwatch backup --data-dir DIR --out FILE.tgz")
+		fmt.Fprintln(stderr, "usage: netwatch backup --data-dir DIR --out FILE.tgz")
 		return ExitUsage
 	}
 	if err := backup.Create(*dataDir, *out); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(stderr, err)
 		return ExitFailed
 	}
-	fmt.Println(*out)
+	fmt.Fprintln(stdout, *out)
 	return ExitOK
 }
 
@@ -575,16 +685,16 @@ func cmdRestore(args []string) int {
 	dataDir := fs.String("data-dir", "", "destination data directory")
 	from := fs.String("from", "", "backup .tgz")
 	force := fs.Bool("force", false, "overwrite non-empty data-dir")
-	fs.SetOutput(os.Stderr)
+	fs.SetOutput(stderr)
 	if err := fs.Parse(args); err != nil || *dataDir == "" || *from == "" {
-		fmt.Fprintln(os.Stderr, "usage: netwatch restore --data-dir DIR --from FILE.tgz [--force]")
+		fmt.Fprintln(stderr, "usage: netwatch restore --data-dir DIR --from FILE.tgz [--force]")
 		return ExitUsage
 	}
 	if err := backup.Restore(*from, *dataDir, *force); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(stderr, err)
 		return ExitFailed
 	}
-	fmt.Println("restored to", *dataDir)
+	fmt.Fprintln(stdout, "restored to", *dataDir)
 	return ExitOK
 }
 
@@ -593,47 +703,36 @@ func cmdUpdate(args []string) int {
 	checkOnly := fs.Bool("check-only", true, "only check for updates (default)")
 	apply := fs.Bool("apply", false, "download and atomically replace this binary")
 	meta := fs.String("metadata-url", "", "release metadata URL (default: GitHub latest)")
-	fs.SetOutput(os.Stderr)
-	_ = fs.Parse(args)
+	fs.SetOutput(stderr)
+	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
+		return usage("update [--check-only] [--apply] [--metadata-url URL]")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	if *apply {
 		exe, err := os.Executable()
 		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
+			fmt.Fprintln(stderr, err)
 			return ExitFailed
 		}
 		res, err := update.Apply(ctx, *meta, exe)
-		enc := json.NewEncoder(os.Stdout)
+		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(res)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
+			fmt.Fprintln(stderr, err)
 			return ExitFailed
 		}
 		return ExitOK
 	}
 	_ = checkOnly
 	res, err := update.Check(ctx, *meta)
-	enc := json.NewEncoder(os.Stdout)
+	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(res)
 	if err != nil {
+		fmt.Fprintln(stderr, err)
 		return ExitUnavailable
 	}
 	return ExitOK
-}
-
-// WaitHTTP waits until the daemon HTTP port accepts connections.
-func WaitHTTP(addr string, d time.Duration) error {
-	deadline := time.Now().Add(d)
-	for time.Now().Before(deadline) {
-		c, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
-		if err == nil {
-			_ = c.Close()
-			return nil
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	return context.DeadlineExceeded
 }
