@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"netwatch/internal/avail"
+	"netwatch/internal/buildinfo"
+	"netwatch/internal/clock"
 	"netwatch/internal/domain"
 	"netwatch/internal/policy"
 	"netwatch/internal/rollup"
@@ -22,6 +24,15 @@ type Service struct {
 	RequireAuth bool // force Bearer tokens even on loopback HTTP
 	// OnStateChange is invoked after alert state updates (incidents/notify). Optional.
 	OnStateChange func(ctx context.Context, m domain.Monitor, prev, next domain.CheckState, msg string)
+	// Clock drives incidents and the notification outbox. Nil means the real clock.
+	Clock clock.Clock
+}
+
+func (s *Service) now() time.Time {
+	if s.Clock != nil {
+		return s.Clock.Now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 // AddMonitorRequest creates host+endpoint+monitor in one shot.
@@ -426,6 +437,7 @@ func (s *Service) CreateGroup(ctx context.Context, name string, parent domain.Gr
 func (s *Service) Health(ctx context.Context) map[string]any {
 	out := map[string]any{
 		"ok":             true,
+		"version":        buildinfo.Version,
 		"spool_degraded": s.Spool != nil && s.Spool.Degraded(),
 		"spool_full":     s.Spool != nil && s.Spool.Full(),
 		"spool_gap":      s.Spool != nil && s.Spool.GapExposed(),

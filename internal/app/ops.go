@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -97,7 +98,7 @@ func (s *Service) HandleStateChange(ctx context.Context, m domain.Monitor, prev,
 	if err != nil {
 		return nil
 	}
-	now := time.Now().UTC()
+	now := s.now()
 	if next == domain.StateDown || next == domain.StateDegraded {
 		// Pause/maintenance suppress new opens only; recoveries still resolve.
 		if m.Paused {
@@ -140,9 +141,10 @@ func (s *Service) enqueueNotify(ctx context.Context, o OpsStore, event string, i
 	}
 	payload := notify.MarshalPayload(notify.Payload{
 		Event: event, IncidentID: inc.ID, MonitorID: string(m.ID),
-		Monitor: m.Name, State: inc.State, Message: inc.Message, At: time.Now().UTC(),
+		Monitor: m.Name, State: inc.State, Message: inc.Message, At: s.now(),
 	})
-	now := time.Now().UTC()
+	now := s.now()
+	var errs []error
 	for _, ch := range channels {
 		if !ch.Enabled {
 			continue
@@ -151,10 +153,15 @@ func (s *Service) enqueueNotify(ctx context.Context, o OpsStore, event string, i
 			ID: string(domain.NewID()), ChannelID: ch.ID, IncidentID: inc.ID,
 			Payload: string(payload), Attempts: 0, NextAttempt: now, CreatedAt: now,
 		}
-		_ = o.EnqueueOutbox(ctx, item)
+		if err := o.EnqueueOutbox(ctx, item); err != nil {
+			errs = append(errs, fmt.Errorf("enqueue for channel %s: %w", ch.ID, err))
+		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
+
+// redacted is the value RedactSecrets puts in place of a secret.
+const redacted = "***"
 
 // MaxOutboxAttempts before dead-letter (no further delivery attempts).
 const MaxOutboxAttempts = 8
@@ -165,7 +172,7 @@ func (s *Service) DrainOutbox(ctx context.Context, reg *notify.Registry) error {
 	if err != nil || reg == nil {
 		return err
 	}
-	now := time.Now().UTC()
+	now := s.now()
 	items, err := o.ListDueOutbox(ctx, now, 50)
 	if err != nil {
 		return err
@@ -213,7 +220,20 @@ func (s *Service) UpsertNotifyChannel(ctx context.Context, ch domain.NotifyChann
 	}
 	if ch.ID == "" {
 		ch.ID = string(domain.NewID())
-		ch.CreatedAt = time.Now().UTC()
+		ch.CreatedAt = s.now()
+	} else if old, err := o.GetNotifyChannel(ctx, ch.ID); err == nil {
+		// A client that read the channel back sees "***" for each secret.
+		// Keep the stored secret when such a value comes back unchanged.
+		for k, v := range ch.Params {
+			if v == redacted {
+				if prev, ok := old.Params[k]; ok {
+					ch.Params[k] = prev
+				}
+			}
+		}
+		if ch.CreatedAt.IsZero() {
+			ch.CreatedAt = old.CreatedAt
+		}
 	}
 	if err := o.UpsertNotifyChannel(ctx, ch); err != nil {
 		return ch, err
@@ -280,7 +300,7 @@ func (s *Service) PublicStatusPage(ctx context.Context, slug string) (domain.Sta
 	if err != nil {
 		return domain.StatusPagePublic{}, err
 	}
-	sp, err := o.GetStatusPageBySlug(ctx, slug)
+	sp, err := o.GetStatusPageBySlug(ctx, strings.Trim(strings.ToLower(slug), "/"))
 	if err != nil {
 		return domain.StatusPagePublic{}, err
 	}

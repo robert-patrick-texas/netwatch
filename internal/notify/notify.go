@@ -3,11 +3,14 @@ package notify
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/smtp"
+	"net/url"
 	"strings"
 	"time"
 
@@ -119,7 +122,7 @@ func (n *NtfyNotifier) Send(ctx context.Context, params map[string]string, paylo
 	var p Payload
 	_ = json.Unmarshal(payload, &p)
 	body := fmt.Sprintf("%s %s: %s", p.Event, p.Monitor, p.State)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(base, "/")+"/"+topic, strings.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(base, "/")+"/"+url.PathEscape(topic), strings.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -140,9 +143,15 @@ func (n *NtfyNotifier) Send(ctx context.Context, params map[string]string, paylo
 }
 
 // SMTPNotifier sends a plain email (optional; used when smtp_host set).
-type SMTPNotifier struct{}
+// It uses STARTTLS when the server offers it. Timeout caps the whole
+// exchange (default 30s).
+type SMTPNotifier struct {
+	Timeout time.Duration
+	// TLSConfig is used for STARTTLS; nil means verify against the host name.
+	TLSConfig *tls.Config
+}
 
-func NewSMTP() *SMTPNotifier { return &SMTPNotifier{} }
+func NewSMTP() *SMTPNotifier { return &SMTPNotifier{Timeout: 30 * time.Second} }
 
 func (s *SMTPNotifier) Type() string { return "smtp" }
 
@@ -163,25 +172,81 @@ func (s *SMTPNotifier) Send(ctx context.Context, params map[string]string, paylo
 			return r
 		}, s)
 	}
-	msg := []byte(fmt.Sprintf("To: %s\r\nSubject: netwatch %s %s\r\n\r\n%s %s %s\r\n%s\r\n",
-		safe(to), safe(p.Event), safe(p.Monitor), safe(p.Event), safe(p.Monitor), safe(string(p.State)), safe(p.Message)))
+	msg := []byte(fmt.Sprintf("From: %s\r\nTo: %s\r\nDate: %s\r\nSubject: netwatch %s %s\r\n"+
+		"MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n%s %s %s\r\n%s\r\n",
+		safe(from), safe(to), time.Now().Format(time.RFC1123Z), safe(p.Event), safe(p.Monitor),
+		safe(p.Event), safe(p.Monitor), safe(string(p.State)), safe(p.Message)))
 	addr := host
 	if !strings.Contains(addr, ":") {
 		addr += ":25"
 	}
+	hostOnly := strings.Split(host, ":")[0]
 	var auth smtp.Auth
 	if u := params["smtp_user"]; u != "" {
-		auth = smtp.PlainAuth("", u, params["smtp_password"], strings.Split(host, ":")[0])
+		auth = smtp.PlainAuth("", u, params["smtp_password"], hostOnly)
 	}
-	// smtp.SendMail is blocking; honor cancel by racing.
-	errCh := make(chan error, 1)
-	go func() { errCh <- smtp.SendMail(addr, auth, from, []string{to}, msg) }()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case err := <-errCh:
+	timeout := s.Timeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	// A deadline on the connection ends a stalled server; closing the
+	// connection on cancel ends the exchange at once. No goroutine outlives Send.
+	d := net.Dialer{Timeout: timeout}
+	conn, err := d.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return err
 	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(timeout))
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	err = s.exchange(conn, hostOnly, auth, from, to, msg)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
+}
+
+func (s *SMTPNotifier) exchange(conn net.Conn, host string, auth smtp.Auth, from, to string, msg []byte) error {
+	c, err := smtp.NewClient(conn, host)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	if ok, _ := c.Extension("STARTTLS"); ok {
+		cfg := s.TLSConfig
+		if cfg == nil {
+			cfg = &tls.Config{ServerName: host}
+		}
+		if err := c.StartTLS(cfg); err != nil {
+			return err
+		}
+	}
+	if auth != nil {
+		if err := c.Auth(auth); err != nil {
+			return err
+		}
+	}
+	if err := c.Mail(from); err != nil {
+		return err
+	}
+	if err := c.Rcpt(to); err != nil {
+		return err
+	}
+	w, err := c.Data()
+	if err != nil {
+		return err
+	}
+	if _, err := w.Write(msg); err != nil {
+		return err
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	return c.Quit()
 }
 
 // SlackNotifier posts to an incoming webhook URL (params["webhook_url"]).
@@ -211,10 +276,12 @@ func (d *DiscordNotifier) Send(ctx context.Context, params map[string]string, pa
 // TelegramNotifier uses bot_token + chat_id.
 type TelegramNotifier struct {
 	Client *http.Client
+	// BaseURL is the Bot API root (default https://api.telegram.org).
+	BaseURL string
 }
 
 func NewTelegram() *TelegramNotifier {
-	return &TelegramNotifier{Client: &http.Client{Timeout: 15 * time.Second}}
+	return &TelegramNotifier{Client: &http.Client{Timeout: 15 * time.Second}, BaseURL: "https://api.telegram.org"}
 }
 func (t *TelegramNotifier) Type() string { return "telegram" }
 func (t *TelegramNotifier) Send(ctx context.Context, params map[string]string, payload []byte) error {
@@ -226,9 +293,13 @@ func (t *TelegramNotifier) Send(ctx context.Context, params map[string]string, p
 	var p Payload
 	_ = json.Unmarshal(payload, &p)
 	text := fmt.Sprintf("%s %s %s\n%s", p.Event, p.Monitor, p.State, p.Message)
-	url := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", token)
+	base := t.BaseURL
+	if base == "" {
+		base = "https://api.telegram.org"
+	}
+	endpoint := strings.TrimRight(base, "/") + "/bot" + url.PathEscape(token) + "/sendMessage"
 	body, _ := json.Marshal(map[string]string{"chat_id": chat, "text": text})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}

@@ -184,6 +184,7 @@ func readSSEEvents(t *testing.T, r io.Reader, want int, timeout time.Duration) [
 
 func TestSSEEmitsSnapshotAndStale(t *testing.T) {
 	srv, svc, st := setupAPI(t)
+	srv.SSEInterval = 20 * time.Millisecond
 	a := &auth.Auther{Store: st, RequireAuth: true}
 	_, secret, err := a.CreateToken(context.Background(), "admin", domain.RoleAdmin)
 	if err != nil {
@@ -247,6 +248,7 @@ func TestSSEEmitsSnapshotAndStale(t *testing.T) {
 
 func TestSSEHealthyNotStale(t *testing.T) {
 	srv, svc, st := setupAPI(t)
+	srv.SSEInterval = 20 * time.Millisecond
 	a := &auth.Auther{Store: st, RequireAuth: true}
 	_, secret, err := a.CreateToken(context.Background(), "admin", domain.RoleAdmin)
 	if err != nil {
@@ -284,7 +286,7 @@ func TestSSEHealthyNotStale(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	// Wait past one SSE tick (~2s) without seeing stale.
+	// Read past one SSE tick without seeing stale.
 	events := readSSEEvents(t, resp.Body, 2, 5*time.Second)
 	cancel()
 	for _, e := range events {

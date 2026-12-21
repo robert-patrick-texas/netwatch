@@ -24,10 +24,12 @@ type Server struct {
 	Auth      *auth.Auther
 	Notifiers *notify.Registry
 	Mux       *http.ServeMux
+	// SSEInterval is the time between SSE update events (default 2s).
+	SSEInterval time.Duration
 }
 
 func New(svc *app.Service) *Server {
-	s := &Server{Svc: svc, Mux: http.NewServeMux()}
+	s := &Server{Svc: svc, Mux: http.NewServeMux(), SSEInterval: 2 * time.Second}
 	s.Auth = svc.Auther()
 	s.Notifiers = notify.NewRegistry(
 		notify.NewWebhook(), notify.NewNtfy(), notify.NewSMTP(),
@@ -61,12 +63,38 @@ func (s *Server) routes() {
 	}
 }
 
+// Handler returns the mux behind auth and security headers. With no
+// Auther (a store without token support), it fails closed: only public paths
+// and a same-user Unix socket peer get in.
 func (s *Server) Handler() http.Handler {
-	h := http.Handler(s.Mux)
-	if s.Auth != nil {
-		h = s.Auth.Middleware(h)
+	a := s.Auth
+	if a == nil {
+		a = &auth.Auther{}
 	}
-	return h
+	return securityHeaders(a.Middleware(s.Mux))
+}
+
+// contentSecurityPolicy allows only this origin. Public status pages carry an
+// inline <style>, so styles may be inline; scripts may not.
+const contentSecurityPolicy = "default-src 'self'; style-src 'self' 'unsafe-inline'; " +
+	"frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Content-Security-Policy", contentSecurityPolicy)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// maxBody caps a JSON request body.
+const maxBody = 1 << 20
+
+func decodeBody(w http.ResponseWriter, r *http.Request, v any) error {
+	return json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(v)
 }
 
 func sameOriginWrite(r *http.Request) bool {
@@ -131,7 +159,11 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	send("snapshot", map[string]any{"at": time.Now().UTC(), "rows": rows})
-	ticker := time.NewTicker(2 * time.Second)
+	iv := s.SSEInterval
+	if iv <= 0 {
+		iv = 2 * time.Second
+	}
+	ticker := time.NewTicker(iv)
 	defer ticker.Stop()
 	listErrStaleAfter := 10 * time.Second
 	lastGood := time.Now()
@@ -208,7 +240,7 @@ func (s *Server) handleMonitors(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var req app.AddMonitorRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := decodeBody(w, r, &req); err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
@@ -290,15 +322,18 @@ func (s *Server) handleMonitorSub(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, obs)
 	case "maintenance":
-		until := 1 * time.Hour
-		if v := r.URL.Query().Get("duration"); v != "" {
-			if d, err := time.ParseDuration(v); err == nil {
-				until = d
-			}
-		}
 		if r.URL.Query().Get("clear") == "1" {
 			writeErr(w, s.Svc.ClearMaintenance(r.Context(), id))
 			return
+		}
+		until := 1 * time.Hour
+		if v := r.URL.Query().Get("duration"); v != "" {
+			d, err := time.ParseDuration(v)
+			if err != nil || d <= 0 {
+				writeJSON(w, 400, map[string]string{"error": "duration must be a positive Go duration, such as 30m"})
+				return
+			}
+			until = d
 		}
 		writeErr(w, s.Svc.SetMaintenance(r.Context(), id, until))
 	case "availability":
@@ -388,7 +423,7 @@ func (s *Server) handleGroups(w http.ResponseWriter, r *http.Request) {
 		ParentID domain.GroupID `json:"parent_id"`
 		Interval string         `json:"interval"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := decodeBody(w, r, &body); err != nil {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
@@ -431,7 +466,7 @@ func (s *Server) handleTokens(w http.ResponseWriter, r *http.Request) {
 			Name string      `json:"name"`
 			Role domain.Role `json:"role"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := decodeBody(w, r, &body); err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
@@ -490,7 +525,11 @@ func (s *Server) handleNotifyChannels(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var ch domain.NotifyChannel
-		if err := json.NewDecoder(r.Body).Decode(&ch); err != nil {
+		if err := decodeBody(w, r, &ch); err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		if _, err := s.Notifiers.Get(ch.Type); err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
@@ -529,7 +568,7 @@ func (s *Server) handleStatusPages(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var sp domain.StatusPage
-		if err := json.NewDecoder(r.Body).Decode(&sp); err != nil {
+		if err := decodeBody(w, r, &sp); err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
@@ -553,6 +592,10 @@ func (s *Server) handleStatusPageSub(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodDelete {
 		if role := auth.RoleFrom(r.Context()); !role.CanAdmin() {
 			http.Error(w, `{"error":"forbidden"}`, 403)
+			return
+		}
+		if !sameOriginWrite(r) {
+			writeJSON(w, 403, map[string]string{"error": "cross-site writes refused"})
 			return
 		}
 		writeErr(w, s.Svc.DeleteStatusPage(r.Context(), id))
@@ -618,7 +661,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 403, map[string]string{"error": "cross-site writes refused"})
 		return
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 2<<20))
 	if err != nil {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return

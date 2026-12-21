@@ -97,19 +97,11 @@ func (a *Auther) CreateToken(ctx context.Context, name string, role domain.Role)
 	return t, secret, nil
 }
 
-// Middleware enforces auth for /api/v1/ except public status pages and health (read-only health ok without token on loopback).
+// Middleware enforces auth for /api/ except the public paths (see PublicPath).
+// With no Store, only a same-user Unix socket peer gets in.
 func (a *Auther) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path := r.URL.Path
-		// Public status pages and liveness — no auth.
-		if strings.HasPrefix(path, "/api/v1/public/") || strings.HasPrefix(path, "/status/") ||
-			path == "/api/v1/health" || path == "/api/v1/ready" ||
-			path == "/metrics" || path == "/api/v1/metrics" {
-			next.ServeHTTP(w, r)
-			return
-		}
-		// Static UI assets.
-		if path == "/" || !strings.HasPrefix(path, "/api/") {
+		if PublicPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -140,9 +132,27 @@ func (a *Auther) Middleware(next http.Handler) http.Handler {
 	})
 }
 
+// PublicPath reports whether path needs no token: public status pages,
+// health, readiness, metrics, and the static web UI (everything outside /api/).
+func PublicPath(path string) bool {
+	if strings.HasPrefix(path, "/api/v1/public/") || strings.HasPrefix(path, "/status/") ||
+		path == "/api/v1/health" || path == "/api/v1/ready" ||
+		path == "/metrics" || path == "/api/v1/metrics" {
+		return true
+	}
+	return path == "/" || !strings.HasPrefix(path, "/api/")
+}
+
+// eventsPath is the one route that takes ?token=, because a browser
+// EventSource cannot set an Authorization header.
+const eventsPath = "/api/v1/events"
+
 func (a *Auther) authenticate(r *http.Request) (domain.Role, string, bool) {
+	if a.Store == nil {
+		return "", "", false
+	}
 	h := r.Header.Get("Authorization")
-	if h == "" {
+	if h == "" && r.URL.Path == eventsPath {
 		if t := r.URL.Query().Get("token"); t != "" {
 			h = "Bearer " + t
 		}
@@ -163,7 +173,18 @@ func (a *Auther) authenticate(r *http.Request) (domain.Role, string, bool) {
 }
 
 func (a *Auther) allowLoopbackTrust(r *http.Request) bool {
-	if a.RequireAuth {
+	if a.RequireAuth || a.Store == nil {
+		return false
+	}
+	// A request that came through a proxy is not a local user, even when the
+	// proxy runs on this host.
+	if r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("Forwarded") != "" ||
+		r.Header.Get("X-Real-Ip") != "" {
+		return false
+	}
+	// The Host header must name loopback too. This stops DNS rebinding: a web
+	// page whose own name resolves to 127.0.0.1 still sends its own name.
+	if !loopbackHost(r.Host) {
 		return false
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
@@ -185,6 +206,20 @@ func (a *Auther) allowLoopbackTrust(r *http.Request) bool {
 		}
 	}
 	return true // bootstrap: no active tokens
+}
+
+// loopbackHost reports whether a Host header names this machine by a
+// loopback address or "localhost".
+func loopbackHost(hostport string) bool {
+	host, _, err := net.SplitHostPort(hostport)
+	if err != nil {
+		host = strings.Trim(hostport, "[]")
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // RoleFrom returns the role on the request context.

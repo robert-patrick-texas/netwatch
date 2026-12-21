@@ -21,6 +21,17 @@ import (
 // DefaultMetadataURL is the GitHub releases latest API for this project.
 const DefaultMetadataURL = "https://api.github.com/repos/robert-patrick-texas/netwatch/releases/latest"
 
+// Limits for Apply. A download that runs past either one fails.
+var (
+	// MaxDownloadBytes caps the binary download.
+	MaxDownloadBytes int64 = 256 << 20
+	// DownloadTimeout caps the binary and checksum downloads.
+	DownloadTimeout = 10 * time.Minute
+)
+
+// rename is os.Rename; tests replace it to watch the swap.
+var rename = os.Rename
+
 // Result is a check or apply outcome.
 type Result struct {
 	Current         string `json:"current"`
@@ -59,13 +70,18 @@ func Check(ctx context.Context, metadataURL string) (Result, error) {
 		return res, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		res.Message = "no release found at " + metadataURL + " (HTTP 404): the repository may be private, " +
+			"or it has no published release yet; pass --metadata-url to use another source"
+		return res, fmt.Errorf("%s", res.Message)
+	}
 	if resp.StatusCode >= 400 {
 		res.Message = fmt.Sprintf("metadata HTTP %d", resp.StatusCode)
 		return res, fmt.Errorf("%s", res.Message)
 	}
 	var rel ghRelease
-	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
-		return res, err
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rel); err != nil {
+		return res, fmt.Errorf("release metadata: %w", err)
 	}
 	latest := strings.TrimPrefix(rel.TagName, "v")
 	res.Latest = latest
@@ -73,8 +89,9 @@ func Check(ctx context.Context, metadataURL string) (Result, error) {
 	want := fmt.Sprintf("netwatch_%s_%s", runtime.GOOS, runtime.GOARCH)
 	for _, a := range rel.Assets {
 		n := strings.ToLower(a.Name)
-		if strings.Contains(n, "checksum") || strings.HasSuffix(n, ".sha256") || n == "sha256sums.txt" {
+		if strings.Contains(n, "checksum") || strings.HasSuffix(n, ".sha256") || strings.HasPrefix(n, "sha256sums") {
 			res.ChecksumURL = a.BrowserDownloadURL
+			continue // never take a checksum file for the binary
 		}
 		if strings.Contains(n, want) || (runtime.GOOS == "linux" && runtime.GOARCH == "amd64" && (n == "netwatch" || strings.HasSuffix(n, "_linux_amd64") || strings.HasSuffix(n, "-linux-amd64"))) {
 			if strings.HasSuffix(n, ".tgz") || strings.HasSuffix(n, ".tar.gz") || strings.HasSuffix(n, ".deb") {
@@ -115,7 +132,8 @@ func Apply(ctx context.Context, metadataURL, destPath string) (Result, error) {
 		return res, err
 	}
 	req.Header.Set("User-Agent", "netwatch-update/"+buildinfo.Version)
-	resp, err := http.DefaultClient.Do(req)
+	client := &http.Client{Timeout: DownloadTimeout}
+	resp, err := client.Do(req)
 	if err != nil {
 		_ = tmp.Close()
 		return res, err
@@ -126,32 +144,63 @@ func Apply(ctx context.Context, metadataURL, destPath string) (Result, error) {
 		return res, fmt.Errorf("download HTTP %d", resp.StatusCode)
 	}
 	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(tmp, h), resp.Body); err != nil {
+	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, MaxDownloadBytes+1))
+	if err != nil {
 		_ = tmp.Close()
 		return res, err
 	}
+	if n > MaxDownloadBytes {
+		_ = tmp.Close()
+		return res, fmt.Errorf("download larger than %d bytes: refused", MaxDownloadBytes)
+	}
 	sum := hex.EncodeToString(h.Sum(nil))
-	_ = tmp.Close()
+	if err := tmp.Close(); err != nil {
+		return res, err
+	}
 	if res.ChecksumURL != "" {
-		if err := verifyChecksum(ctx, res.ChecksumURL, filepath.Base(res.AssetURL), sum); err != nil {
+		if err := verifyChecksum(ctx, client, res.ChecksumURL, filepath.Base(res.AssetURL), sum); err != nil {
 			return res, err
 		}
 	}
 	if err := os.Chmod(tmpName, 0o755); err != nil {
 		return res, err
 	}
+	// Copy the current binary to the backup, then rename the new one over it.
+	// The rename is atomic, so the path always holds a binary.
 	backup := destPath + ".bak"
-	_ = os.Remove(backup)
-	if err := os.Rename(destPath, backup); err != nil && !os.IsNotExist(err) {
+	if err := copyFile(destPath, backup); err != nil && !os.IsNotExist(err) {
 		return res, fmt.Errorf("backup current binary: %w", err)
 	}
-	if err := os.Rename(tmpName, destPath); err != nil {
-		_ = os.Rename(backup, destPath) // rollback
+	if err := rename(tmpName, destPath); err != nil {
 		return res, err
 	}
 	res.AppliedPath = destPath
 	res.Message = "replaced binary; previous saved as " + backup + "; restart daemon to run new version"
 	return res, nil
+}
+
+// copyFile copies src to dst with mode 0755, replacing dst.
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp := dst + ".tmp"
+	out, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, dst)
 }
 
 // newerVersion reports whether latest is strictly newer than current (simple dotted numeric compare).
@@ -185,16 +234,19 @@ func newerVersion(latest, current string) bool {
 	return false
 }
 
-func verifyChecksum(ctx context.Context, url, assetBase, gotHex string) error {
+func verifyChecksum(ctx context.Context, client *http.Client, url, assetBase, gotHex string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("checksum download HTTP %d", resp.StatusCode)
+	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return err
