@@ -1,14 +1,19 @@
 package tui
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 
 	"netwatch/internal/app"
 	"netwatch/internal/buildinfo"
@@ -16,10 +21,13 @@ import (
 
 type model struct {
 	base    string
+	token   string // bearer token sent to the API; empty sends none
+	client  *http.Client
 	rows    []app.StatusRow
 	cursor  int
 	filter  string
-	err     string
+	err     string // last fetch error, shown as DISCONNECTED
+	actErr  string // last pause or resume error
 	width   int
 	height  int
 	updated time.Time
@@ -31,8 +39,18 @@ type dataMsg struct {
 	err  error
 }
 
+// actionMsg is the result of a pause or resume request.
+type actionMsg struct {
+	err error
+}
+
 func New(base string) model {
-	return model{base: base, width: 80, height: 24}
+	return model{
+		base:   base,
+		client: &http.Client{Timeout: 5 * time.Second},
+		width:  80,
+		height: 24,
+	}
 }
 
 func (m model) Init() tea.Cmd {
@@ -43,10 +61,36 @@ func tick() tea.Cmd {
 	return tea.Tick(2*time.Second, func(t time.Time) tea.Msg { return tickMsg(t) })
 }
 
+// request sends one API request. It returns an error for a status other than 2xx.
+func (m model) request(method, path string) (*http.Response, error) {
+	req, err := http.NewRequest(method, strings.TrimRight(m.base, "/")+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	if m.token != "" {
+		req.Header.Set("Authorization", "Bearer "+m.token)
+	}
+	resp, err := m.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode/100 != 2 {
+		defer resp.Body.Close()
+		var body struct {
+			Error string `json:"error"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body)
+		if body.Error != "" {
+			return nil, fmt.Errorf("%s: %s", resp.Status, body.Error)
+		}
+		return nil, errors.New(resp.Status)
+	}
+	return resp, nil
+}
+
 func (m model) fetch() tea.Cmd {
-	base := m.base
 	return func() tea.Msg {
-		resp, err := http.Get(strings.TrimRight(base, "/") + "/api/v1/status")
+		resp, err := m.request(http.MethodGet, "/api/v1/status")
 		if err != nil {
 			return dataMsg{err: err}
 		}
@@ -56,6 +100,23 @@ func (m model) fetch() tea.Cmd {
 			return dataMsg{err: err}
 		}
 		return dataMsg{rows: rows}
+	}
+}
+
+// togglePause pauses a running monitor or resumes a paused one.
+func (m model) togglePause(row app.StatusRow) tea.Cmd {
+	action := "pause"
+	if row.Paused {
+		action = "resume"
+	}
+	path := "/api/v1/monitors/" + url.PathEscape(string(row.MonitorID)) + "/" + action
+	return func() tea.Msg {
+		resp, err := m.request(http.MethodPost, path)
+		if err != nil {
+			return actionMsg{err: fmt.Errorf("%s %s: %w", action, row.Name, err)}
+		}
+		resp.Body.Close()
+		return actionMsg{}
 	}
 }
 
@@ -72,11 +133,17 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.err = ""
 			m.rows = msg.rows
 			m.updated = time.Now().UTC()
-			if m.cursor >= len(m.rows) && m.cursor > 0 {
-				m.cursor = len(m.rows) - 1
+			if n := len(m.filtered()); m.cursor >= n {
+				m.cursor = max(n-1, 0)
 			}
 		}
-	case tea.KeyMsg:
+	case actionMsg:
+		if msg.err != nil {
+			m.actErr = msg.err.Error()
+			return m, nil
+		}
+		return m, m.fetch()
+	case tea.KeyPressMsg:
 		switch msg.String() {
 		case "q", "ctrl+c":
 			return m, tea.Quit
@@ -92,12 +159,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.fetch()
 		case "p":
 			if row, ok := m.selected(); ok {
-				action := "pause"
-				if row.Paused {
-					action = "resume"
-				}
-				_, _ = http.Post(strings.TrimRight(m.base, "/")+"/api/v1/monitors/"+string(row.MonitorID)+"/"+action, "application/json", nil)
-				return m, m.fetch()
+				m.actErr = ""
+				return m, m.togglePause(row)
 			}
 		case "/":
 			// minimal: clear filter on second slash; typing deferred for M1
@@ -129,12 +192,25 @@ func (m model) selected() (app.StatusRow, bool) {
 	return f[m.cursor], true
 }
 
-func (m model) View() string {
+func (m model) View() tea.View {
+	v := tea.NewView(m.render())
+	v.AltScreen = true
+	return v
+}
+
+func (m model) render() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s status  updated %s\n", buildinfo.Name, m.updated.Format(time.RFC3339))
-	if m.err != "" {
+	updated := "never"
+	if !m.updated.IsZero() {
+		updated = m.updated.Format(time.RFC3339)
+	}
+	fmt.Fprintf(&b, "%s status  updated %s\n", buildinfo.Name, updated)
+	switch {
+	case m.err != "":
 		fmt.Fprintf(&b, "DISCONNECTED: %s\n", m.err)
-	} else {
+	case m.actErr != "":
+		fmt.Fprintf(&b, "connected  FAILED: %s\n", m.actErr)
+	default:
 		b.WriteString("connected\n")
 	}
 	b.WriteString(strings.Repeat("-", min(m.width, 78)) + "\n")
@@ -142,15 +218,15 @@ func (m model) View() string {
 	if len(f) == 0 {
 		b.WriteString("(no monitors — use CLI add)\n")
 	}
-	maxRows := m.height - 6
-	if maxRows < 5 {
-		maxRows = 5
+	maxRows := max(m.height-6, 5)
+	// Scroll so the cursor row is always drawn.
+	start := 0
+	if m.cursor >= maxRows {
+		start = m.cursor - maxRows + 1
 	}
-	for i, r := range f {
-		if i >= maxRows {
-			fmt.Fprintf(&b, "… %d more\n", len(f)-maxRows)
-			break
-		}
+	end := min(len(f), start+maxRows)
+	for i := start; i < end; i++ {
+		r := f[i]
 		cur := " "
 		if i == m.cursor {
 			cur = ">"
@@ -168,6 +244,9 @@ func (m model) View() string {
 		}
 		fmt.Fprintf(&b, "%s %s %-16s %-5s %-22s %-8s %s\n",
 			cur, sym, trunc(r.Name, 16), r.Type, trunc(r.Target, 22), r.State, flags)
+	}
+	if hidden := len(f) - (end - start); hidden > 0 {
+		fmt.Fprintf(&b, "… %d more\n", hidden)
 	}
 	b.WriteString(strings.Repeat("-", min(m.width, 78)) + "\n")
 	b.WriteString("j/k move  p pause/resume  r refresh  q quit\n")
@@ -189,35 +268,41 @@ func stateSym(s string) string {
 	}
 }
 
+// trunc cuts s to n characters (runes, not bytes) and marks the cut with "~".
 func trunc(s string, n int) string {
-	if len(s) <= n {
+	r := []rune(s)
+	if len(r) <= n {
 		return s
 	}
-	return s[:n-1] + "~"
+	return string(r[:n-1]) + "~"
 }
 
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
-// Run launches the TUI.
+// Run launches the TUI. It sends NETWATCH_TOKEN, when set, as a bearer token.
 func Run(base string) error {
 	if base == "" {
 		base = "http://" + buildinfo.DefaultHTTPAddr
 	}
-	p := tea.NewProgram(New(base), tea.WithAltScreen())
-	_, err := p.Run()
+	m := New(base)
+	m.token = os.Getenv("NETWATCH_TOKEN")
+	if sock := os.Getenv("NETWATCH_SOCK"); sock != "" {
+		m = m.withSocket(sock)
+	}
+	_, err := tea.NewProgram(m).Run()
 	return err
 }
 
-// Ensure we can detect non-TTY.
-func IsTerminal() bool {
-	fi, err := os.Stdout.Stat()
-	if err != nil {
-		return false
+// withSocket sends every request over the Unix socket at sock, as the CLI
+// does when NETWATCH_SOCK is set.
+func (m model) withSocket(sock string) model {
+	m.base = "http://netwatch.sock"
+	m.client = &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, "unix", sock)
+			},
+		},
 	}
-	return (fi.Mode() & os.ModeCharDevice) != 0
+	return m
 }
