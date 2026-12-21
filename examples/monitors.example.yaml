@@ -13,7 +13,7 @@ monitors:
     target: example.com
     params:
       qtype: A
-      server: 1.1.1.1
+      server: 192.0.2.53
     interval: 1m
   - name: tls-expiry
     type: tls

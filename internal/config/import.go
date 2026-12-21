@@ -1,8 +1,11 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -46,16 +49,21 @@ type RowResult struct {
 	Message string `json:"message,omitempty"`
 }
 
-// ParseImport accepts JSON or YAML.
+// ParseImport accepts JSON or YAML. It rejects a field it does not know,
+// so a misspelled key is an error instead of a setting that is lost.
 func ParseImport(raw []byte) (ImportDoc, error) {
 	var doc ImportDoc
 	trim := strings.TrimSpace(string(raw))
 	if strings.HasPrefix(trim, "{") || strings.HasPrefix(trim, "[") {
-		if err := json.Unmarshal(raw, &doc); err != nil {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&doc); err != nil {
 			return doc, err
 		}
 	} else {
-		if err := yaml.Unmarshal(raw, &doc); err != nil {
+		dec := yaml.NewDecoder(bytes.NewReader(raw))
+		dec.KnownFields(true)
+		if err := dec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
 			return doc, err
 		}
 	}
@@ -68,7 +76,7 @@ func ParseImport(raw []byte) (ImportDoc, error) {
 	return doc, nil
 }
 
-// MatchKey for monitors.
+// MonitorKey is the match key of a monitor row: name, type and target.
 func MonitorKey(name string, typ domain.CheckType, target string) string {
 	return name + "|" + string(typ) + "|" + target
 }
