@@ -4,8 +4,11 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-ARG VERSION=0.4.0-m4
-RUN CGO_ENABLED=0 go build -ldflags "-s -w -X netwatch/internal/buildinfo.Version=${VERSION}" -o /out/netwatch ./cmd/netwatch \
+# The version comes from --build-arg VERSION, else the VERSION file, else the
+# default in internal/buildinfo.
+ARG VERSION=
+RUN v="${VERSION:-$(cat VERSION 2>/dev/null || true)}" \
+ && CGO_ENABLED=0 go build -ldflags "-s -w${v:+ -X netwatch/internal/buildinfo.Version=$v}" -o /out/netwatch ./cmd/netwatch \
  && mkdir -p /out/data && chown 65532:65532 /out/data
 
 FROM gcr.io/distroless/static-debian13:nonroot

@@ -197,7 +197,16 @@ func doReq(method, u, body string) (*http.Response, error) {
 	if tok := os.Getenv("NETWATCH_TOKEN"); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
-	return client().Do(req)
+	resp, err := client().Do(req)
+	hintAuth(resp)
+	return resp, err
+}
+
+// hintAuth tells the user how to authenticate when the daemon answers 401.
+func hintAuth(resp *http.Response) {
+	if resp != nil && resp.StatusCode == http.StatusUnauthorized {
+		fmt.Fprintln(stderr, "unauthorized: set NETWATCH_TOKEN, or set NETWATCH_SOCK and run as the daemon's user")
+	}
 }
 
 func cmdHealth(base string) int {
@@ -283,6 +292,7 @@ func cmdImport(base string, args []string) int {
 	if err != nil {
 		return unavailable(err)
 	}
+	hintAuth(resp)
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	fmt.Fprintln(stdout, strings.TrimSpace(string(b)))
@@ -526,6 +536,9 @@ func cmdHistory(base string, args []string) int {
 	if err := json.Unmarshal(b, &rows); err != nil {
 		fmt.Fprintf(stderr, "unexpected reply from the daemon: %v\n", err)
 		return ExitFailed
+	}
+	if rows == nil {
+		rows = []json.RawMessage{} // the daemon sends null for an unknown id
 	}
 	if len(rows) > *limit {
 		rows = rows[:*limit]

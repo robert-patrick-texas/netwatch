@@ -186,6 +186,11 @@ func TestCommandsAgainstDaemon(t *testing.T) {
 		t.Fatalf("status-page create: %d %q", code, out)
 	}
 
+	// The daemon answers null for an unknown id; the CLI prints an empty list.
+	if code, out, _ = runCLI(t, "history", "no-such-id"); code != ExitOK || strings.TrimSpace(out) != "[]" {
+		t.Fatalf("history of an unknown id: %d %q", code, out)
+	}
+
 	// A monitor that does not exist: the daemon answers 4xx or 5xx.
 	if code, _, _ = runCLI(t, "check", "no-such-id"); code != ExitFailed {
 		t.Fatalf("check unknown id: %d", code)
@@ -199,7 +204,7 @@ func TestCommandsAgainstDaemon(t *testing.T) {
 	if code != ExitOK || json.Unmarshal([]byte(out), &tok) != nil || tok.Secret == "" {
 		t.Fatalf("token create: %d %q", code, out)
 	}
-	if code, _, errs = runCLI(t, "status"); code != ExitFailed {
+	if code, _, errs = runCLI(t, "status"); code != ExitFailed || !strings.Contains(errs, "set NETWATCH_TOKEN") {
 		t.Fatalf("status without a token after bootstrap: %d %q", code, errs)
 	}
 	if code, _, _ = runCLI(t, "history", id); code != ExitFailed {
