@@ -81,7 +81,8 @@ func Check(ctx context.Context, metadataURL string) (Result, error) {
 	}
 	var rel ghRelease
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rel); err != nil {
-		return res, fmt.Errorf("release metadata: %w", err)
+		res.Message = "release metadata is not the JSON of a GitHub release (check --metadata-url)"
+		return res, fmt.Errorf("%s: %w", res.Message, err)
 	}
 	latest := strings.TrimPrefix(rel.TagName, "v")
 	res.Latest = latest

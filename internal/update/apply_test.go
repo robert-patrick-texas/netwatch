@@ -133,8 +133,8 @@ func TestCheckErrors(t *testing.T) {
 	if res, err := Check(ctx, bad.URL+"/500"); err == nil || res.Message != "metadata HTTP 500" {
 		t.Fatalf("500: %q %v", res.Message, err)
 	}
-	if _, err := Check(ctx, bad.URL+"/junk"); err == nil {
-		t.Fatal("junk metadata accepted")
+	if res, err := Check(ctx, bad.URL+"/junk"); err == nil || !strings.Contains(res.Message, "not the JSON of a GitHub release") {
+		t.Fatalf("junk metadata: %q %v", res.Message, err)
 	}
 	closed := httptest.NewServer(http.NotFoundHandler())
 	url := closed.URL
