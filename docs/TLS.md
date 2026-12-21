@@ -10,6 +10,19 @@
 
 Unix socket stays plain HTTP with same-UID peer-cred admin (no TLS).
 
+TLS needs TLS 1.2 or newer. The self-signed certificate names `netwatch.local`, `localhost`,
+`127.0.0.1` and `::1`, and lasts one year. Delete the two files and restart to make a new one.
+
+## Behind a reverse proxy
+
+- With `--trusted-proxies`, the daemon takes the client address from `X-Forwarded-For`: the
+  first address from the right that is not a trusted proxy.
+- Loopback bootstrap (admin with no token) never applies to a request that carries
+  `X-Forwarded-For`, `Forwarded` or `X-Real-IP`. A proxy on the same host that sends one of
+  these headers does not pass admin to remote clients.
+- A proxy that sends none of them makes every client look local. Create a token, or start the
+  daemon with `--require-auth`, before you put a proxy in front of it.
+
 Examples:
 
 ```bash
