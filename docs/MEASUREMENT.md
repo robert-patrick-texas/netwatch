@@ -93,7 +93,10 @@ Loss example (spread 5): sent=5, ok=3, timeouts=2 → loss=40%, RTTs for 3 succe
 
 ## History / rollups
 
-- Raw observations retained **7d**; product view: **1-minute** resolution **30d**; **15-minute** UTC buckets to **400d**.
-- Bucket preserves count, sum, min, max, mergeable log2 histogram for P50/P90/P95.
-- Mean = sum/count; loss = lost/sent; percentiles from successful replies only.
-- Daemon runs hourly purge + 1m→15m compact + spool reclaim.
+- Raw observations are kept **7 days**. **1-minute** buckets are kept **30 days**, and **15-minute** buckets **400 days**. Bucket windows are UTC.
+- A bucket keeps sent, OK and lost counts, the RTT sum, min and max, the sample count, and a log2 histogram of 64 slots.
+- Mean = RTT sum / OK; loss = lost / sent. A zero divisor gives 0. P50, P90 and P95 come from the histogram, from successful replies only. Each is the midpoint of its slot, so it is within a factor of 2 of the true value.
+- Each stored observation adds to its 1-minute bucket. When the 15-minute bucket of that window already exists, the write adds to it too, in the same transaction. A late write after compaction therefore still counts.
+- Each hour the daemon runs the retention job. It purges old rows. Before it deletes 1-minute buckets, it builds any missing 15-minute bucket from them, so a downtime longer than 30 days loses no 15-minute history. It then builds the 15-minute bucket of each finished window of the last 30 days that has none, 2 minutes after the window ends. Last, it reclaims the spool.
+- Observations that the daemon replays from the spool are not added to the buckets (see `docs/SPOOL.md`).
+- The SQLite store keeps times as fixed-width UTC text, so text order is time order. PostgreSQL keeps `TIMESTAMPTZ`, with microsecond precision. Text sorts in byte order on both (`COLLATE "C"` on PostgreSQL).
