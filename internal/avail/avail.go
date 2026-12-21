@@ -2,6 +2,7 @@ package avail
 
 import (
 	"math"
+	"math/bits"
 	"time"
 
 	"netwatch/internal/domain"
@@ -18,7 +19,7 @@ type Segment struct {
 // Compute walks timeline segments over [start, end) and returns an AvailabilityReport.
 // Degraded counts as up. Unknown and excluded are tracked but not in the availability denominator.
 func Compute(start, end time.Time, segs []Segment) domain.AvailabilityReport {
-	rep := domain.AvailabilityReport{WindowStart: start, WindowEnd: end}
+	rep := domain.AvailabilityReport{WindowStart: start, WindowEnd: end, Availability: math.NaN(), SLATier: "n/a"}
 	if !end.After(start) {
 		return rep
 	}
@@ -59,25 +60,39 @@ func Compute(start, end time.Time, segs []Segment) domain.AvailabilityReport {
 	}
 	elig := rep.UpNs + rep.DownNs
 	if elig == 0 {
-		rep.Availability = math.NaN()
-		rep.SLATier = "n/a"
 		return rep
 	}
 	rep.Availability = float64(rep.UpNs) / float64(elig)
-	rep.SLATier = Tier(rep.Availability)
+	rep.SLATier = tierExact(rep.UpNs, elig)
 	return rep
 }
 
 // Tier returns the best SLA tier the ratio meets without rounding up.
+// It compares the raw ratio with each tier's minimum, with no tolerance.
 func Tier(ratio float64) string {
 	if math.IsNaN(ratio) {
 		return "n/a"
 	}
 	for _, t := range domain.SLATiers {
-		if ratio+1e-15 >= t.Min { // tiny epsilon for float noise only; never promotes 0.99989 → 99.99%
-			if t.Name == "100%" && ratio < 1.0 {
-				continue
-			}
+		if ratio >= t.Min {
+			return t.Name
+		}
+	}
+	return "<99.5%"
+}
+
+// tierExact picks the tier from whole nanoseconds, so float rounding can never
+// lift a ratio a few nanoseconds short of a tier into it. Each tier minimum is
+// a whole number of 1/100000 parts; up*100000 >= elig*parts is tested in 128 bits.
+func tierExact(up, elig int64) string {
+	if up < 0 || elig <= 0 {
+		return "n/a"
+	}
+	for _, t := range domain.SLATiers {
+		parts := uint64(math.Round(t.Min * 100000))
+		hiA, loA := bits.Mul64(uint64(up), 100000)
+		hiB, loB := bits.Mul64(uint64(elig), parts)
+		if hiA > hiB || (hiA == hiB && loA >= loB) {
 			return t.Name
 		}
 	}

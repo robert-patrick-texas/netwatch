@@ -3,29 +3,53 @@
 ## Intervals and scheduling
 
 - Allowed intervals: 10s, 30s, 1m, 5m, 10m, 15m. Default **1m**.
-- Stable phase offset: `hash(monitorID) % interval` so restarts do not herd.
-- Bounded worker pool (default 64). Per-check deadline = `min(interval, configured timeout)`.
-- No overlapping executions of the same monitor: skip if previous still running; count as **missed work**, increment scheduler lag metric.
-- Overload: queue depth bounded; excess ticks recorded as missed, no catch-up burst after clock jump or restart.
+- Stable phase offset: `fnv64a(monitorID) % interval`, so restarts do not herd. The scheduler looks every 200 ms, so a check can start up to 200 ms after its slot begins.
+- Bounded worker pool (default 64). There is no queue: when every worker is busy, the check for that slot is dropped and counted once as **missed work**.
+- Per-check deadline = `min(interval, timeout)`. The timeout is 10 s unless the monitor sets `timeout_ns`. No API, CLI or import field sets `timeout_ns` yet. The HTTP probe also stops each request at 10 s.
+- No overlapping executions of the same monitor: while a check still runs, each slot it overlaps is skipped and counted once as missed work.
+- The scheduler keeps the start lag of the last check (how long after its slot it started). The service does not export it yet.
+- A monitor runs no check on first sight. It waits for its next slot after a daemon start, an add, a resume, or an interval change. The CLI `check` command (the API's check-now call) runs one at once.
+- No catch-up burst. After a forward clock jump, the monitor runs one check and counts the skipped slots as missed work. After a backward step, it waits for its next slot. Paused time is not missed work.
 - Wall clock UTC for stored timestamps; monotonic clock for RTT/elapsed.
 
 ## Probe modes
 
 - **Single** (default): one probe per interval.
-- **Spread**: N probes spaced across the window (e.g. 5 ICMP @ 12s in 60s). Window `[T, T+interval)`. Deadline for probe i is start_i + per-probe timeout. Partial window on shutdown: store attempted counts only.
-- Fields: `sent`, `ok`, `timeouts`, `never_attempted`, `rtts_ns[]` (successful only). Timeout has no RTT.
+- **Spread**: N probes spaced across the window (e.g. 5 ICMP @ 12s in 60s). Window `[T, T+interval)`. Probe i starts at `T + i × interval/N`; its deadline is its start plus the check timeout, and never past the window end.
+- **Partial window on shutdown:** attempted probes are stored; the rest count as `never_attempted`. A probe that shutdown cuts short counts as never attempted, not as a timeout. A window that shutdown cuts short before any probe finished is not stored.
+- **Spread outcome:** all probes OK → `ok` (`degraded` if any probe reported degraded). Some lost → `degraded`. None OK → `timeout` if every probe timed out, else `fail`.
+- Fields: `sent`, `ok`, `timeouts`, `never_attempted`, `rtts_ns[]` (successful only). A failed or timed-out probe has no RTT.
 - Jitter: RFC 3550 interarrival jitter over successful RTTs, stored as `jitter_ns`.
-  Estimator: `J += (|D(i-1,i)| - J) / 16` where `D` is the difference of successive RTT samples (nanoseconds). Units: nanoseconds.
+  Estimator: `J += (|D(i-1,i)| - J) / 16` where `D` is the difference of successive RTT samples (integer nanoseconds). RFC 3550 uses one-way transit times; netwatch uses RTTs. A single probe has no jitter.
+
+## Probe parameters
+
+Each monitor has a type, a target and optional string parameters.
+
+| Type | Target | Parameters |
+|---|---|---|
+| http | URL; `http://` is added when there is no scheme | `method` (GET), `body`, `content_type`, `header` (`Name: Value`), `authorization`, `expect_status` (200; not 100–999 is an error), `expect_keyword` (text in the first 1 MiB), `expect_json_path` (dotted object path), `expect_json_value` |
+| tcp | `host:port` (port required) | none |
+| tls | `host[:port]` (443) | `insecure=1` skips certificate checks; `warn_days` (14) |
+| ssh | `host[:port]` (22) | `expect_banner` (text in the banner) |
+| dns | name to look up | `qtype`: A (default), AAAA, ANY (A and AAAA), CNAME, TXT; other types are an error. `server` (`host[:port]`, 53; else the system resolver). `expect`: an IP (exact) or an answer (any case) |
+| icmp | host or IPv4 address | none |
+
+- **http:** follows up to 5 redirects. On a redirect to another host or port, it drops `Authorization`, `Cookie` and the `header` parameter.
+- **tls:** `degraded` when the leaf certificate expires in fewer than `warn_days`; `fail` when it has expired. Only the leaf certificate's date is checked.
+- **ssh:** the first line from the server must start with `SSH-`. The probe does not log in.
+- **icmp:** IPv4 echo only; an IPv6 target is an error. It needs the unprivileged ping socket (the daemon's group inside `net.ipv4.ping_group_range`) or `CAP_NET_RAW`. Without either, the check is a collector error, which does not change the monitor's state.
+- `timeout` means the deadline passed (connect, handshake, banner or answer); `fail` means the target answered wrongly or refused; `error` means the check could not run as configured.
 
 ## States
 
 | State | Meaning |
 |---|---|
-| healthy | consecutive successes ≥ recovery threshold |
-| degraded | partial loss / slow (probe-specific) but not down |
+| healthy | consecutive successes ≥ recovery threshold (from down); a first OK from unknown or degraded |
+| degraded | some loss in a spread window, or a probe warning (TLS certificate near expiry); a down monitor stays down |
 | down | consecutive failures ≥ failure threshold |
-| unknown | no eligible observation yet, or uncertainty gap after unclean restart |
-| stale | last observation older than `stale_after` (default 2× interval) |
+| unknown | no observation yet; a new monitor stays unknown until its first OK or degraded result, or until it reaches the failure threshold |
+| stale | last observation older than `stale_after` (default 2× interval); set when status is read, not stored |
 
 Independent flags: **paused** (no schedule), **maintenance** (measure, silence notify), **collector_degraded**.
 
@@ -37,16 +61,17 @@ For window `[W0, W1)`:
 
 - Walk observations in time order; each state covers until next observation or stale cutoff.
 - **Eligible:** healthy, degraded, down (degraded counts as up for “observed uptime”, down as down).
-- **Excluded:** maintenance intervals.
-- **Unknown:** gaps with no observation, post-crash uncertainty, before first observation.
-- `availability = up_eligible / (up_eligible + down_eligible)` — never include unknown/excluded in denominator.
+- **Excluded:** maintenance and paused time.
+- **Unknown:** before the first observation, and from the stale cutoff to the next observation (this covers a gap after a crash).
+- `availability = up_eligible / (up_eligible + down_eligible)` — never include unknown/excluded in denominator. With no eligible time (or an empty window), availability is null and the tier is `n/a`.
 - Also expose `observed_coverage`, `unknown_time`, `excluded_time`.
-- SLA tiers 99.5 / 99.9 / 99.99 / 99.999 / 100%: compare raw ratio; **never round up** into a better tier.
+- SLA tiers 99.5 / 99.9 / 99.99 / 99.999 / 100%: compared in whole nanoseconds, so rounding can never lift a result into a better tier.
 - Sampled uptime resolution ≈ interval; document ±1 interval edge error.
+- **Known gap:** the service keeps no history of maintenance or pause windows. It excludes only the latest maintenance window (from the monitor's last update to `maintenance_until`), and the whole report window while the monitor is paused. Past pauses count as observed or unknown time.
 
 ## Worked timeline example
 
-Window 10:00–10:10 (UTC), interval 1m, fail=3, recover=2.
+Window 10:00–10:10 (UTC), interval 1m, fail=3, recover=2, stale_after 2m.
 
 | Time | Event | State after | Notes |
 |---|---|---|---|
@@ -57,12 +82,14 @@ Window 10:00–10:10 (UTC), interval 1m, fail=3, recover=2.
 | 10:04 | fail | **down** | downtime starts 10:04 |
 | 10:05 | OK | down (1/2 recover) | |
 | 10:06 | OK | **healthy** | downtime ends 10:06 |
-| 10:06–10:08 | maintenance | measuring, excluded | |
+| 10:06–10:08 | maintenance | measuring, excluded | an OK at 10:07 |
 | 10:08 | pause | no new samples | |
-| 10:09 | (gap) | unknown while paused | excluded from avail if paused? **Paused time is excluded** (M1 assumption) |
+| 10:09 | (gap) | excluded while paused | **Paused time is excluded** |
 | 10:09:30 | resume + OK | healthy | |
 
-Loss example (spread 5): sent=5, ok=3, timeouts=2 → loss=40%, RTTs for 3 successes only; state may be **degraded** if loss in (0,100%) per policy.
+Result: up 4m30s (10:00–10:04 and 10:09:30–10:10), down 2m, excluded 3m30s, unknown 0. Availability = 4.5 / 6.5 = 69.2% (tier <99.5%); coverage 100%. The test `TestDocWorkedTimeline` in `internal/avail` checks these numbers.
+
+Loss example (spread 5): sent=5, ok=3, timeouts=2 → loss=40%, RTTs for 3 successes only; the outcome is **degraded** because loss is in (0,100%).
 
 ## History / rollups
 
