@@ -1,5 +1,5 @@
 # Multi-stage non-root image. ICMP needs CAP_NET_RAW at runtime if used.
-FROM golang:1.26-bookworm AS build
+FROM golang:1.27-trixie AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -9,7 +9,7 @@ RUN CGO_ENABLED=0 go build -ldflags "-s -w -X netwatch/internal/buildinfo.Versio
  && file /out/netwatch \
  && mkdir -p /out/data && chown 65532:65532 /out/data
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=build /out/netwatch /netwatch
 COPY --from=build --chown=nonroot:nonroot /out/data /data
 USER nonroot:nonroot
