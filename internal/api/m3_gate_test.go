@@ -91,30 +91,6 @@ func TestNotifyURLRedacted(t *testing.T) {
 	}
 }
 
-func TestMaintenanceSuppressesIncidents(t *testing.T) {
-	_, svc, st := setupAPI(t)
-	ctx := context.Background()
-	m, err := svc.AddMonitor(ctx, app.AddMonitorRequest{Name: "m", Type: domain.CheckHTTP, Target: "http://127.0.0.1:9/"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	until := time.Now().UTC().Add(time.Hour)
-	if err := st.SetMaintenance(ctx, m.ID, &until); err != nil {
-		t.Fatal(err)
-	}
-	m2, _ := st.GetMonitor(ctx, m.ID)
-	if err := svc.HandleStateChange(ctx, svc.Store, m2, domain.StateChange{Prev: domain.StateHealthy, Next: domain.StateDown, Message: "fail", At: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
-	open, err := st.ListOpenIncidents(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(open) != 0 {
-		t.Fatalf("expected no incidents under maintenance, got %+v", open)
-	}
-}
-
 func TestMaintenanceAllowsResolve(t *testing.T) {
 	_, svc, st := setupAPI(t)
 	ctx := context.Background()

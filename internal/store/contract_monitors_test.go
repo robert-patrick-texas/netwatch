@@ -350,7 +350,7 @@ func caseMaintenanceHistory(t *testing.T, st fullStore) {
 	clk := clock.NewFake(base)
 	st.SetClock(clk)
 	seedMonitor(t, st, "m1")
-	at := func(min int) *time.Time { return ptr(base.Add(time.Duration(min) * time.Minute)) }
+	at := func(min int) *time.Time { return new(base.Add(time.Duration(min) * time.Minute)) }
 	must(t, st.SetMaintenance(ctx, "m1", nil)) // none is active
 	must(t, st.SetMaintenance(ctx, "m1", at(-5)))
 	wantExclusions(t, st, "m1")
@@ -381,7 +381,7 @@ func caseListExclusions(t *testing.T, st fullStore) {
 	clk := clock.NewFake(base)
 	st.SetClock(clk)
 	seedMonitor(t, st, "m1")
-	must(t, st.SetMaintenance(ctx, "m1", ptr(base.Add(10*time.Minute)))) // [0,10)
+	must(t, st.SetMaintenance(ctx, "m1", new(base.Add(10*time.Minute)))) // [0,10)
 	clk.Advance(20 * time.Minute)
 	must(t, st.SetPaused(ctx, "m1", true)) // [20, open)
 	for _, c := range []struct{ from, to, want int }{

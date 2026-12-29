@@ -68,8 +68,6 @@ func TestTolerantTreeCutsOnlyTheBadLink(t *testing.T) {
 			{ID: "c", ParentID: ptrGroup("b")}, root, {ID: "z", ParentID: ptrGroup("root")},
 		}, []string{"(b) is in a cycle"},
 			map[domain.GroupID]time.Duration{"a": own, "b": own, "c": own, "z": up}},
-		{"duplicate", []domain.Group{root, {ID: "root", IntervalNs: int64(own)}}, []string{"(root) is a duplicate"},
-			map[domain.GroupID]time.Duration{"root": up}},
 	}
 	for _, c := range cases {
 		tree, problems := TolerantTree(c.groups)

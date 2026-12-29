@@ -5,11 +5,10 @@ spool first, then to the database. The spool keeps it until the database has it.
 
 ## Stages
 
-1. **Append.** `Accept` writes one framed record to the log in one write call
-   and returns the result's ID at once.
+1. **Append.** `Accept` writes one framed record to the log in one write call.
 2. **Sync.** A background loop syncs the log to disk once per second (`SyncEvery`).
-   The ID is returned before this sync, so the unsynced tail is at risk on a
-   power loss.
+   `Accept` returns before this sync, so the unsynced tail is at risk on a power
+   loss.
 3. **Record.** The scheduler stores the result in the database, with all that it
    changes: its row, its 1-minute bucket, the alert state, the incident and the
    notices. This is one transaction, and it is on disk before the next stage

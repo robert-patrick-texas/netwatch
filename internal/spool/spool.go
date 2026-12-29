@@ -359,19 +359,16 @@ func (s *Spool) Close() error {
 	return err
 }
 
-// Accept appends an observation. Unsynced tail may be at risk until Sync.
-func (s *Spool) Accept(_ context.Context, obs domain.Observation) (domain.ObservationID, error) {
+// Accept appends an observation, which has its ID. Unsynced tail may be at risk until Sync.
+func (s *Spool) Accept(_ context.Context, obs domain.Observation) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.f == nil {
-		return "", errClosed
-	}
-	if obs.ID == "" {
-		obs.ID = domain.ObservationID(domain.NewID())
+		return errClosed
 	}
 	payload, err := json.Marshal(obs)
 	if err != nil {
-		return "", err
+		return err
 	}
 	need := int64(frameHeaderLen + len(payload) + frameCRCLen)
 	usable := s.usableCapacity()
@@ -384,7 +381,7 @@ func (s *Spool) Accept(_ context.Context, obs domain.Observation) (domain.Observ
 	if s.size+need > usable {
 		s.full = true
 		s.gap = true
-		return "", errors.Join(errFull, noRoom)
+		return errors.Join(errFull, noRoom)
 	}
 	seq := s.nextSeq
 	var hdr [frameHeaderLen]byte
@@ -405,14 +402,14 @@ func (s *Spool) Accept(_ context.Context, obs domain.Observation) (domain.Observ
 		// The seq is not used, so the checkpoint can still advance past it.
 		_ = s.f.Truncate(s.size)
 		_, _ = s.f.Seek(s.size, io.SeekStart)
-		return "", err
+		return err
 	}
 	s.nextSeq++
 	off := s.dropped + s.size
 	s.addWaiting(frame{Waiting{seq, obs.ID, obs.MonitorID}, off, off + need})
 	s.size += need
 	s.full, s.writeFailed = false, false
-	return obs.ID, nil
+	return nil
 }
 
 // Commit marks a result as stored in the database. The checkpoint moves up to

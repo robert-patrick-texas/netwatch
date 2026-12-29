@@ -51,7 +51,7 @@ func (s *Scheduler) persist(ctx context.Context, obs domain.Observation) error {
 	if obs.ID == "" {
 		obs.ID = domain.ObservationID(domain.NewID())
 	}
-	_, spoolErr := s.Spool.Accept(ctx, obs)
+	spoolErr := s.Spool.Accept(ctx, obs)
 	if spoolErr != nil {
 		s.Log.Error("the spool takes no result", "err", spoolErr)
 	}

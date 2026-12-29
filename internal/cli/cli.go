@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -262,46 +261,39 @@ func cmdStatusPage(args []string) int {
 }
 
 func cmdBackup(args []string) int {
-	fs := flag.NewFlagSet("backup", flag.ContinueOnError)
+	fs := newFlags("backup")
 	dataDir := fs.String("data-dir", "", "daemon data directory")
 	out := fs.String("out", "", "output .tgz path")
-	fs.SetOutput(stderr)
 	if err := fs.Parse(args); err != nil || *dataDir == "" || *out == "" {
-		fmt.Fprintln(stderr, "usage: netwatch backup --data-dir DIR --out FILE.tgz")
-		return ExitUsage
+		return usage("backup --data-dir DIR --out FILE.tgz")
 	}
 	if err := backup.Create(*dataDir, *out); err != nil {
-		fmt.Fprintln(stderr, err)
-		return ExitFailed
+		return fail(err)
 	}
 	fmt.Fprintln(stdout, *out)
 	return ExitOK
 }
 
 func cmdRestore(args []string) int {
-	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
+	fs := newFlags("restore")
 	dataDir := fs.String("data-dir", "", "destination data directory")
 	from := fs.String("from", "", "backup .tgz")
 	force := fs.Bool("force", false, "overwrite non-empty data-dir")
-	fs.SetOutput(stderr)
 	if err := fs.Parse(args); err != nil || *dataDir == "" || *from == "" {
-		fmt.Fprintln(stderr, "usage: netwatch restore --data-dir DIR --from FILE.tgz [--force]")
-		return ExitUsage
+		return usage("restore --data-dir DIR --from FILE.tgz [--force]")
 	}
 	if err := backup.Restore(*from, *dataDir, *force); err != nil {
-		fmt.Fprintln(stderr, err)
-		return ExitFailed
+		return fail(err)
 	}
 	fmt.Fprintln(stdout, "restored to", *dataDir)
 	return ExitOK
 }
 
 func cmdUpdate(args []string) int {
-	fs := flag.NewFlagSet("update", flag.ContinueOnError)
-	checkOnly := fs.Bool("check-only", true, "only check for updates (default)")
+	fs := newFlags("update")
+	fs.Bool("check-only", true, "only check for updates (default)")
 	apply := fs.Bool("apply", false, "download and atomically replace this binary")
 	meta := fs.String("metadata-url", "", "release metadata URL (default: GitHub latest)")
-	fs.SetOutput(stderr)
 	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
 		return usage("update [--check-only] [--apply] [--metadata-url URL]")
 	}
@@ -310,24 +302,17 @@ func cmdUpdate(args []string) int {
 	if *apply {
 		exe, err := os.Executable()
 		if err != nil {
-			fmt.Fprintln(stderr, err)
-			return ExitFailed
+			return fail(err)
 		}
 		res, err := update.Apply(ctx, *meta, exe)
-		enc := json.NewEncoder(stdout)
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(res)
+		printJSON(res)
 		if err != nil {
-			fmt.Fprintln(stderr, err)
-			return ExitFailed
+			return fail(err)
 		}
 		return ExitOK
 	}
-	_ = checkOnly
 	res, err := update.Check(ctx, *meta)
-	enc := json.NewEncoder(stdout)
-	enc.SetIndent("", "  ")
-	_ = enc.Encode(res)
+	printJSON(res)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return ExitUnavailable

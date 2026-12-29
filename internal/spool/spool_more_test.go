@@ -27,7 +27,7 @@ func openT(t *testing.T, dir string, capacity int64) *Spool {
 
 func accept(t *testing.T, s *Spool, id string) {
 	t.Helper()
-	if _, err := s.Accept(bg, domain.Observation{ID: domain.ObservationID(id), MonitorID: "m", Outcome: domain.OutcomeOK, Sent: 1, OK: 1}); err != nil {
+	if err := s.Accept(bg, domain.Observation{ID: domain.ObservationID(id), MonitorID: "m", Outcome: domain.OutcomeOK, Sent: 1, OK: 1}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -213,7 +213,7 @@ func TestFailedWriteLeavesNoSeqGap(t *testing.T) {
 	good := s.f
 	s.f = ro // writes now fail
 	s.mu.Unlock()
-	if _, err := s.Accept(bg, domain.Observation{ID: "lost", MonitorID: "m"}); err == nil {
+	if err := s.Accept(bg, domain.Observation{ID: "lost", MonitorID: "m"}); err == nil {
 		t.Fatal("Accept on a read-only file: want an error")
 	}
 	if !s.Degraded() || s.Size() != 0 {
@@ -316,7 +316,7 @@ func TestFullThenReclaimResumes(t *testing.T) {
 	var ids []string
 	for i := 0; ; i++ {
 		id := string(rune('a' + i))
-		if _, err := s.Accept(bg, domain.Observation{ID: domain.ObservationID(id), MonitorID: "m", Message: msg}); err != nil {
+		if err := s.Accept(bg, domain.Observation{ID: domain.ObservationID(id), MonitorID: "m", Message: msg}); err != nil {
 			break
 		}
 		ids = append(ids, id)
@@ -358,7 +358,7 @@ func TestClosedSpool(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Errorf("second Close: %v", err)
 	}
-	if _, err := s.Accept(bg, domain.Observation{ID: "b"}); err == nil {
+	if err := s.Accept(bg, domain.Observation{ID: "b"}); err == nil {
 		t.Error("Accept after Close: want an error")
 	}
 	if err := s.Sync(); err != nil {

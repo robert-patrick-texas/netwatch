@@ -152,7 +152,7 @@ type Store interface {
 }
 
 // The spool sits before the store (internal/spool).
-func (s *Spool) Accept(ctx context.Context, obs domain.Observation) (domain.ObservationID, error)
+func (s *Spool) Accept(ctx context.Context, obs domain.Observation) error
 func (s *Spool) Waiting() []Waiting // the results that are not committed, oldest first
 func (s *Spool) Read(id domain.ObservationID) (domain.Observation, bool, error)
 func (s *Spool) Commit(id domain.ObservationID)

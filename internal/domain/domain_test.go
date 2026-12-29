@@ -174,18 +174,15 @@ func TestNewID(t *testing.T) {
 	}
 }
 
-func TestValidInterval(t *testing.T) {
-	for _, d := range AllowedIntervals {
-		if !ValidInterval(d) {
-			t.Errorf("%v must be valid", d)
+func TestCheckInterval(t *testing.T) {
+	for _, d := range append([]time.Duration{0, DefaultInterval}, AllowedIntervals...) {
+		if err := CheckInterval(d); err != nil {
+			t.Error(err)
 		}
 	}
-	if !ValidInterval(DefaultInterval) {
-		t.Error("default interval must be valid")
-	}
-	for _, d := range []time.Duration{0, time.Second, 20 * time.Second, time.Hour} {
-		if ValidInterval(d) {
-			t.Errorf("%v must be invalid", d)
+	for _, d := range []time.Duration{-time.Second, time.Second, 20 * time.Second, time.Hour} {
+		if CheckInterval(d) == nil {
+			t.Errorf("%v must be refused", d)
 		}
 	}
 }

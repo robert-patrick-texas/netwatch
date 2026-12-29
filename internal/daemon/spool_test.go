@@ -53,7 +53,7 @@ func TestRunRecordsWhatAKilledDaemonLeft(t *testing.T) {
 	}
 	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	for i := range 3 {
-		if _, err := sp.Accept(context.Background(), domain.Observation{MonitorID: m.ID, Outcome: domain.OutcomeFail, Sent: 1,
+		if err := sp.Accept(context.Background(), domain.Observation{ID: domain.ObservationID(domain.NewID()), MonitorID: m.ID, Outcome: domain.OutcomeFail, Sent: 1,
 			FinishedAt: at.Add(time.Duration(i) * time.Minute)}); err != nil {
 			t.Fatal(err)
 		}

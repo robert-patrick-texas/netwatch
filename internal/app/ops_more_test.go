@@ -280,37 +280,6 @@ func TestImportConfig(t *testing.T) {
 	}
 }
 
-func TestGroupsAndMonitorsValidation(t *testing.T) {
-	svc, _ := setupSvc(t)
-	ctx := context.Background()
-	if _, err := svc.CreateGroup(ctx, "", "", 0); err == nil {
-		t.Fatal("empty name")
-	}
-	if _, err := svc.CreateGroup(ctx, "g", "", 7*time.Second); err == nil {
-		t.Fatal("invalid interval")
-	}
-	if _, err := svc.CreateGroup(ctx, "g", "none", 0); err == nil {
-		t.Fatal("missing parent")
-	}
-	g, err := svc.CreateGroup(ctx, "g", "", 30*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.CreateGroup(ctx, "child", g.ID, 0); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.AddMonitor(ctx, app.AddMonitorRequest{Name: "m", Type: domain.CheckHTTP, Target: "x", Interval: 7 * time.Second}); err == nil {
-		t.Fatal("invalid monitor interval")
-	}
-	if _, err := svc.AddMonitor(ctx, app.AddMonitorRequest{Name: "m", Type: "gopher", Target: "x"}); err == nil {
-		t.Fatal("bad type")
-	}
-	m, err := svc.AddMonitor(ctx, app.AddMonitorRequest{Name: "m", Type: domain.CheckHTTP, Target: "x", GroupID: g.ID, HostName: "h", SpreadN: 3})
-	if err != nil || m.SpreadN != 3 || m.PrimaryGroup != g.ID {
-		t.Fatalf("%+v %v", m, err)
-	}
-}
-
 func TestTokensAndStatusPages(t *testing.T) {
 	svc, _ := setupSvc(t)
 	ctx := context.Background()

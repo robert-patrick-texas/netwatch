@@ -37,43 +37,35 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) error {
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-	fmt.Fprintf(w, "# HELP netwatch_info Build info.\n# TYPE netwatch_info gauge\n")
-	fmt.Fprintf(w, "netwatch_info{version=%q} 1\n", buildinfo.Version)
-	fmt.Fprintf(w, "# HELP netwatch_database_down The last read or write of the database failed.\n# TYPE netwatch_database_down gauge\n")
-	fmt.Fprintf(w, "netwatch_database_down %s\n", bool01(h["database_down"]))
-	fmt.Fprintf(w, "# HELP netwatch_spool_size_bytes Spool file size.\n# TYPE netwatch_spool_size_bytes gauge\n")
-	fmt.Fprintf(w, "netwatch_spool_size_bytes %v\n", h["spool_size"])
-	fmt.Fprintf(w, "# HELP netwatch_spool_full Spool at capacity.\n# TYPE netwatch_spool_full gauge\n")
-	fmt.Fprintf(w, "netwatch_spool_full %s\n", bool01(h["spool_full"]))
-	fmt.Fprintf(w, "# HELP netwatch_spool_degraded Spool degraded/gap.\n# TYPE netwatch_spool_degraded gauge\n")
-	fmt.Fprintf(w, "netwatch_spool_degraded %s\n", bool01(h["spool_degraded"]))
-	fmt.Fprintf(w, "# HELP netwatch_spool_waiting Results that wait for the database.\n# TYPE netwatch_spool_waiting gauge\n")
-	fmt.Fprintf(w, "netwatch_spool_waiting %v\n", h["spool_waiting"])
-	fmt.Fprintf(w, "# HELP netwatch_spool_rejected_total Results set aside because the database refuses them.\n# TYPE netwatch_spool_rejected_total counter\n")
-	fmt.Fprintf(w, "netwatch_spool_rejected_total %v\n", h["spool_rejected"])
-	fmt.Fprintf(w, "# HELP netwatch_unclean_start The run before this one ended without a clean stop.\n# TYPE netwatch_unclean_start gauge\n")
-	fmt.Fprintf(w, "netwatch_unclean_start %s\n", bool01(h["unclean_start"]))
-	fmt.Fprintf(w, "# HELP netwatch_probe_starts_total Probe starts since process boot.\n# TYPE netwatch_probe_starts_total counter\n")
-	fmt.Fprintf(w, "netwatch_probe_starts_total %v\n", h["probe_starts"])
-	fmt.Fprintf(w, "# HELP netwatch_active_workers In-flight probes.\n# TYPE netwatch_active_workers gauge\n")
-	fmt.Fprintf(w, "netwatch_active_workers %v\n", h["active_workers"])
-	fmt.Fprintf(w, "# HELP netwatch_missed_work_total Scheduler missed work signals.\n# TYPE netwatch_missed_work_total counter\n")
-	fmt.Fprintf(w, "netwatch_missed_work_total %v\n", h["missed_work"])
+	fmt.Fprintf(w, "# HELP netwatch_info Build info.\n# TYPE netwatch_info gauge\nnetwatch_info{version=%q} 1\n", buildinfo.Version)
 	lag, _ := h["schedule_lag_ns"].(int64)
-	fmt.Fprintf(w, "# HELP netwatch_schedule_lag_seconds Longest time a check had been due, in the last pass with a due check.\n# TYPE netwatch_schedule_lag_seconds gauge\n")
-	fmt.Fprintf(w, "netwatch_schedule_lag_seconds %v\n", time.Duration(lag).Seconds())
-	fmt.Fprintf(w, "# HELP netwatch_group_problems Bad groups that the scheduler works around.\n# TYPE netwatch_group_problems gauge\n")
-	fmt.Fprintf(w, "netwatch_group_problems %v\n", h["group_problems"])
-	fmt.Fprintf(w, "# HELP netwatch_go_sys_bytes Go MemStats.Sys.\n# TYPE netwatch_go_sys_bytes gauge\n")
-	fmt.Fprintf(w, "netwatch_go_sys_bytes %d\n", ms.Sys)
-	fmt.Fprintf(w, "# HELP go_goroutines Number of goroutines.\n# TYPE go_goroutines gauge\n")
-	fmt.Fprintf(w, "go_goroutines %d\n", runtime.NumGoroutine())
+	for _, m := range []struct {
+		name, kind, help string
+		value            any
+	}{
+		{"netwatch_database_down", "gauge", "The last read or write of the database failed.", bool01(h["database_down"])},
+		{"netwatch_spool_size_bytes", "gauge", "Spool file size.", h["spool_size"]},
+		{"netwatch_spool_full", "gauge", "Spool at capacity.", bool01(h["spool_full"])},
+		{"netwatch_spool_degraded", "gauge", "Spool degraded/gap.", bool01(h["spool_degraded"])},
+		{"netwatch_spool_waiting", "gauge", "Results that wait for the database.", h["spool_waiting"]},
+		{"netwatch_spool_rejected_total", "counter", "Results set aside because the database refuses them.", h["spool_rejected"]},
+		{"netwatch_unclean_start", "gauge", "The run before this one ended without a clean stop.", bool01(h["unclean_start"])},
+		{"netwatch_probe_starts_total", "counter", "Probe starts since process boot.", h["probe_starts"]},
+		{"netwatch_active_workers", "gauge", "In-flight probes.", h["active_workers"]},
+		{"netwatch_missed_work_total", "counter", "Scheduler missed work signals.", h["missed_work"]},
+		{"netwatch_schedule_lag_seconds", "gauge", "Longest time a check had been due, in the last pass with a due check.", time.Duration(lag).Seconds()},
+		{"netwatch_group_problems", "gauge", "Bad groups that the scheduler works around.", h["group_problems"]},
+		{"netwatch_go_sys_bytes", "gauge", "Go MemStats.Sys.", ms.Sys},
+		{"go_goroutines", "gauge", "Number of goroutines.", runtime.NumGoroutine()},
+	} {
+		fmt.Fprintf(w, "# HELP %[1]s %[2]s\n# TYPE %[1]s %[3]s\n%[1]s %[4]v\n", m.name, m.help, m.kind, m.value)
+	}
 	return nil
 }
 
-func bool01(v any) string {
-	if b, ok := v.(bool); ok && b {
-		return "1"
+func bool01(v any) int {
+	if v == true {
+		return 1
 	}
-	return "0"
+	return 0
 }

@@ -321,7 +321,7 @@ func TestFailedReclaimIsNotSilent(t *testing.T) {
 	fill := func() (err error) {
 		for i := 0; i < 50 && err == nil; i++ {
 			id := domain.ObservationID(domain.NewID())
-			_, err = s.Accept(bg, domain.Observation{ID: id, MonitorID: "m"})
+			err = s.Accept(bg, domain.Observation{ID: id, MonitorID: "m"})
 			s.Commit(id)
 		}
 		return err

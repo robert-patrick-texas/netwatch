@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // CheckState is the derived health of a monitor from observations.
 type CheckState string
@@ -49,14 +52,12 @@ var AllowedIntervals = []time.Duration{
 // DefaultInterval is 1m.
 const DefaultInterval = time.Minute
 
-// ValidInterval reports whether d is an allowed interval.
-func ValidInterval(d time.Duration) bool {
-	for _, a := range AllowedIntervals {
-		if d == a {
-			return true
-		}
+// CheckInterval refuses an interval that the scheduler does not have. 0 means "inherit".
+func CheckInterval(d time.Duration) error {
+	if d != 0 && !slices.Contains(AllowedIntervals, d) {
+		return Invalidf("invalid interval %s: use 10s, 30s, 1m, 5m, 10m or 15m", d)
 	}
-	return false
+	return nil
 }
 
 // IPFamily selects address resolution preference.

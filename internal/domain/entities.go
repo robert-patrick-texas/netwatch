@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // Host is a named identity that owns endpoints.
 type Host struct {
@@ -39,6 +42,13 @@ const RootGroup = "root"
 
 // IsRoot reports whether g is the root group.
 func (g Group) IsRoot() bool { return g.Name == RootGroup && g.ParentID == nil }
+
+// GroupInUse reports whether a group still holds a group or a monitor. A monitor
+// that only shows in the group counts too.
+func GroupInUse(id GroupID, groups []Group, monitors []Monitor) bool {
+	return slices.ContainsFunc(groups, func(g Group) bool { return g.ParentID != nil && *g.ParentID == id }) ||
+		slices.ContainsFunc(monitors, func(m Monitor) bool { return m.PrimaryGroup == id || slices.Contains(m.DisplayGroups, id) })
+}
 
 // BoolSetting distinguishes unset / explicit true / explicit false.
 type BoolSetting struct {

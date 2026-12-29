@@ -97,8 +97,7 @@ func (s *sqlStore) EnsureRootGroup(ctx context.Context) (domain.GroupID, error) 
 	return id, err
 }
 
-// DeleteGroup removes a group that holds no group and no monitor. A monitor
-// that only shows in the group counts too.
+// DeleteGroup removes a group that holds no group and no monitor.
 func (s *sqlStore) DeleteGroup(ctx context.Context, id domain.GroupID) error {
 	return s.tx(ctx, func(c conn) error {
 		groups, err := listGroups(ctx, c)
@@ -109,11 +108,7 @@ func (s *sqlStore) DeleteGroup(ctx context.Context, id domain.GroupID) error {
 		if err != nil {
 			return err
 		}
-		inUse := slices.ContainsFunc(groups, func(g domain.Group) bool { return g.ParentID != nil && *g.ParentID == id }) ||
-			slices.ContainsFunc(monitors, func(m domain.Monitor) bool {
-				return m.PrimaryGroup == id || slices.Contains(m.DisplayGroups, id)
-			})
-		if inUse {
+		if domain.GroupInUse(id, groups, monitors) {
 			return fmt.Errorf("group %s: %w", id, ErrGroupInUse)
 		}
 		if err := found(c.exec(ctx, `DELETE FROM groups WHERE id=?`, id)); err != nil {

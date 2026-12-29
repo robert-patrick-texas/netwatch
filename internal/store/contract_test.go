@@ -188,8 +188,6 @@ func sameTime(t *testing.T, what string, got, want time.Time) {
 	}
 }
 
-func ptr[T any](v T) *T { return &v }
-
 func seedMonitor(t *testing.T, st fullStore, id domain.MonitorID) {
 	t.Helper()
 	must(t, st.UpsertMonitor(ctx, domain.Monitor{
@@ -237,7 +235,7 @@ func caseInventory(t *testing.T, st fullStore) {
 		t.Errorf("missing endpoint err = %v, want sql.ErrNoRows", err)
 	}
 
-	must(t, st.UpsertGroup(ctx, domain.Group{ID: "g2", ParentID: ptr(domain.GroupID("g1")), Name: "child", IntervalNs: int64(30 * time.Second)}))
+	must(t, st.UpsertGroup(ctx, domain.Group{ID: "g2", ParentID: new(domain.GroupID("g1")), Name: "child", IntervalNs: int64(30 * time.Second)}))
 	must(t, st.UpsertGroup(ctx, domain.Group{ID: "g1", Name: "root"}))
 	groups, err := st.ListGroups(ctx)
 	must(t, err)
@@ -316,8 +314,8 @@ func casePauseMaintenance(t *testing.T, st fullStore) {
 		t.Errorf("SetMaintenance on a missing monitor: %v, want ErrNotFound", err)
 	}
 	// m1 ends on a whole second; "now" is half a second later in the same second.
-	must(t, st.SetMaintenance(ctx, "m1", ptr(base.In(zone))))
-	must(t, st.SetMaintenance(ctx, "m2", ptr(base.Add(2*time.Second))))
+	must(t, st.SetMaintenance(ctx, "m1", new(base.In(zone))))
+	must(t, st.SetMaintenance(ctx, "m2", new(base.Add(2*time.Second))))
 	m, err := st.GetMonitor(ctx, "m1")
 	must(t, err)
 	if m.MaintenanceUntil == nil {
@@ -554,9 +552,9 @@ func caseRetention(t *testing.T, st fullStore) {
 	longest := now.Add(-domain.Bucket15mRetain)
 	clk := clock.NewFake(longest.Add(-2 * time.Hour))
 	st.SetClock(clk)
-	must(t, st.SetMaintenance(ctx, "m1", ptr(longest.Add(-time.Hour))))
+	must(t, st.SetMaintenance(ctx, "m1", new(longest.Add(-time.Hour))))
 	clk.Set(longest.Add(-time.Minute))
-	must(t, st.SetMaintenance(ctx, "m1", ptr(longest.Add(time.Second))))
+	must(t, st.SetMaintenance(ctx, "m1", new(longest.Add(time.Second))))
 	must(t, st.SetPaused(ctx, "m1", true))
 	must(t, st.PurgeRetention(ctx, now))
 	left, err := st.ListExclusions(ctx, "m1", longest.Add(-24*time.Hour), now)
@@ -840,7 +838,7 @@ func caseOutbox(t *testing.T, st fullStore) {
 	enq("a", base.Add(500*time.Millisecond), nil)
 	enq("b", base.In(zone), nil)
 	enq("c", base.Add(2*time.Second), nil)
-	enq("d", base.Add(-time.Second), ptr(base))
+	enq("d", base.Add(-time.Second), new(base))
 	enq("e", base.Add(-time.Second), nil)
 	must(t, st.MarkOutboxDeadLetter(ctx, "e", base, "gave up"))
 	// The dead letter counts as the last attempt.

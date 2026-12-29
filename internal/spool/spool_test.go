@@ -33,10 +33,10 @@ func TestAcceptCommitReplayContiguous(t *testing.T) {
 
 	a := domain.Observation{ID: "a", MonitorID: "m1", Outcome: domain.OutcomeOK, FinishedAt: time.Now().UTC(), Sent: 1, OK: 1}
 	b := domain.Observation{ID: "b", MonitorID: "m1", Outcome: domain.OutcomeOK, FinishedAt: time.Now().UTC(), Sent: 1, OK: 1}
-	if _, err := s.Accept(context.Background(), a); err != nil {
+	if err := s.Accept(context.Background(), a); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Accept(context.Background(), b); err != nil {
+	if err := s.Accept(context.Background(), b); err != nil {
 		t.Fatal(err)
 	}
 	_ = s.Sync()
@@ -74,11 +74,10 @@ func TestAllZeroLogOpensEmpty(t *testing.T) {
 	if err != nil || len(pending) != 0 {
 		t.Fatalf("pending=%v err=%v", pending, err)
 	}
-	id, err := s.Accept(context.Background(), domain.Observation{
+	if err := s.Accept(context.Background(), domain.Observation{
 		ID: "fresh", MonitorID: "m", Outcome: domain.OutcomeOK, FinishedAt: time.Now().UTC(),
-	})
-	if err != nil || id != "fresh" {
-		t.Fatalf("accept after zero log: id=%s err=%v", id, err)
+	}); err != nil {
+		t.Fatalf("accept after zero log: %v", err)
 	}
 }
 
@@ -89,7 +88,7 @@ func TestZeroFilledTornTailOpens(t *testing.T) {
 		t.Fatal(err)
 	}
 	obs := domain.Observation{ID: "z", MonitorID: "m", Outcome: domain.OutcomeOK, FinishedAt: time.Now().UTC()}
-	if _, err := s.Accept(context.Background(), obs); err != nil {
+	if err := s.Accept(context.Background(), obs); err != nil {
 		t.Fatal(err)
 	}
 	_ = s.Sync()
@@ -124,7 +123,7 @@ func TestNextSeqSurvivesReclaimRestart(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		id := domain.ObservationID(domain.NewID())
 		last = id
-		if _, err := s.Accept(context.Background(), domain.Observation{
+		if err := s.Accept(context.Background(), domain.Observation{
 			ID: id, MonitorID: "m", Outcome: domain.OutcomeOK, FinishedAt: time.Now().UTC(),
 		}); err != nil {
 			t.Fatal(err)
@@ -143,7 +142,7 @@ func TestNextSeqSurvivesReclaimRestart(t *testing.T) {
 	}
 	defer s2.Close()
 	newID := domain.ObservationID(domain.NewID())
-	if _, err := s2.Accept(context.Background(), domain.Observation{
+	if err := s2.Accept(context.Background(), domain.Observation{
 		ID: newID, MonitorID: "m", Outcome: domain.OutcomeOK, FinishedAt: time.Now().UTC(), Message: "after-reclaim",
 	}); err != nil {
 		t.Fatal(err)
@@ -174,7 +173,7 @@ func TestTornTailTruncated(t *testing.T) {
 		t.Fatal(err)
 	}
 	obs := domain.Observation{ID: "x", MonitorID: "m", Outcome: domain.OutcomeOK, FinishedAt: time.Now().UTC()}
-	if _, err := s.Accept(context.Background(), obs); err != nil {
+	if err := s.Accept(context.Background(), obs); err != nil {
 		t.Fatal(err)
 	}
 	_ = s.Sync()
@@ -215,11 +214,10 @@ func TestReclaimAfterCommit(t *testing.T) {
 			ID: domain.ObservationID(domain.NewID()), MonitorID: "m",
 			Outcome: domain.OutcomeOK, FinishedAt: time.Now().UTC(),
 		}
-		id, err := s.Accept(context.Background(), obs)
-		if err != nil {
+		if err := s.Accept(context.Background(), obs); err != nil {
 			t.Fatal(err)
 		}
-		s.Commit(id)
+		s.Commit(obs.ID)
 	}
 	_ = s.Sync()
 	before := s.Size()
@@ -257,7 +255,7 @@ func TestCapacityRefuse(t *testing.T) {
 			Outcome: domain.OutcomeOK, FinishedAt: time.Now().UTC(),
 			Message: string(payload),
 		}
-		if _, err := s.Accept(context.Background(), obs); err != nil {
+		if err := s.Accept(context.Background(), obs); err != nil {
 			if !s.Full() {
 				t.Fatalf("expected full flag: %v", err)
 			}

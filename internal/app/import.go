@@ -19,14 +19,9 @@ type importer struct {
 	*Service
 	preview  bool
 	groups   []domain.Group
-	monitors []importedMonitor
+	monitors []domain.Monitor
+	keys     map[domain.MonitorID]string // config.MonitorKey of each monitor
 	results  []config.RowResult
-}
-
-type importedMonitor struct {
-	key    string // config.MonitorKey
-	id     domain.MonitorID
-	groups []domain.GroupID
 }
 
 // errSkip is the reason why a row has nothing to do.
@@ -96,15 +91,21 @@ func (s *Service) newImporter(ctx context.Context, preview bool) (*importer, err
 	for _, e := range eps {
 		targets[e.ID] = e.Target
 	}
-	im := &importer{Service: s, preview: preview, groups: groups}
+	im := &importer{Service: s, preview: preview, groups: groups, monitors: monitors, keys: map[domain.MonitorID]string{}}
 	for _, m := range monitors {
-		im.keep(config.MonitorKey(m.Name, m.Type, targets[m.EndpointID]), m)
+		im.keys[m.ID] = config.MonitorKey(m.Name, m.Type, targets[m.EndpointID])
 	}
 	return im, nil
 }
 
-func (im *importer) keep(key string, m domain.Monitor) {
-	im.monitors = append(im.monitors, importedMonitor{key, m.ID, append(m.DisplayGroups, m.PrimaryGroup)})
+// matching returns the monitors with this key.
+func (im *importer) matching(key string) (ids []domain.MonitorID) {
+	for _, m := range im.monitors {
+		if im.keys[m.ID] == key {
+			ids = append(ids, m.ID)
+		}
+	}
+	return ids
 }
 
 // report adds the result of one row: the action, or why it did not happen.
@@ -177,8 +178,7 @@ func (im *importer) deleteGroup(ctx context.Context, name string) error {
 	if g.ID == rootOf(im.groups).ID {
 		return ErrRootGroup
 	}
-	if slices.ContainsFunc(im.monitors, func(m importedMonitor) bool { return slices.Contains(m.groups, g.ID) }) ||
-		slices.ContainsFunc(im.groups, func(o domain.Group) bool { return o.ParentID != nil && *o.ParentID == g.ID }) {
+	if domain.GroupInUse(g.ID, im.groups, im.monitors) {
 		return store.ErrGroupInUse
 	}
 	if !im.preview {
@@ -191,7 +191,7 @@ func (im *importer) deleteGroup(ctx context.Context, name string) error {
 }
 
 func (im *importer) addMonitor(ctx context.Context, key string, row config.ImportMonitor) error {
-	if slices.ContainsFunc(im.monitors, func(m importedMonitor) bool { return m.key == key }) {
+	if len(im.matching(key)) > 0 {
 		return errSkip("exists (idempotent)")
 	}
 	req := AddMonitorRequest{
@@ -221,17 +221,12 @@ func (im *importer) addMonitor(ctx context.Context, key string, row config.Impor
 			return err
 		}
 	}
-	im.keep(key, n.monitor)
+	im.monitors, im.keys[n.monitor.ID] = append(im.monitors, n.monitor), key
 	return nil
 }
 
 func (im *importer) deleteMonitor(ctx context.Context, key string) error {
-	var ids []domain.MonitorID
-	for _, m := range im.monitors {
-		if m.key == key {
-			ids = append(ids, m.id)
-		}
-	}
+	ids := im.matching(key)
 	switch len(ids) {
 	case 0:
 		return errSkip("no such monitor")
@@ -244,6 +239,6 @@ func (im *importer) deleteMonitor(ctx context.Context, key string) error {
 			return err
 		}
 	}
-	im.monitors = slices.DeleteFunc(im.monitors, func(m importedMonitor) bool { return m.id == ids[0] })
+	im.monitors = slices.DeleteFunc(im.monitors, func(m domain.Monitor) bool { return m.ID == ids[0] })
 	return nil
 }

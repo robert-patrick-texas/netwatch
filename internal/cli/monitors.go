@@ -164,10 +164,7 @@ func intervalFlag(dst **time.Duration) func(string) error {
 		if err := durationFlag(dst)(v); err != nil {
 			return err
 		}
-		if **dst != 0 && !domain.ValidInterval(**dst) {
-			return errors.New("use 10s, 30s, 1m, 5m, 10m or 15m")
-		}
-		return nil
+		return domain.CheckInterval(**dst)
 	}
 }
 

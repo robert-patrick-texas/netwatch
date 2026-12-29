@@ -23,8 +23,6 @@ import (
 	"netwatch/internal/store"
 )
 
-func ptr[T any](v T) *T { return &v }
-
 // wantInvalid checks that err is the user's mistake, and that it says so.
 func wantInvalid(t *testing.T, what string, err error, text string) {
 	t.Helper()
@@ -55,23 +53,23 @@ func TestOneValidation(t *testing.T) {
 		p    app.MonitorPatch
 		text string
 	}{
-		{"no name", m.ID, app.MonitorPatch{Name: ptr(" ")}, "required"},
-		{"no target", m.ID, app.MonitorPatch{Target: ptr("")}, "required"},
-		{"tcp with no port", m.ID, app.MonitorPatch{Target: ptr("192.0.2.1")}, "needs a host and a port"},
-		{"tcp with no host", m.ID, app.MonitorPatch{Target: ptr(":443")}, "needs a host and a port"},
-		{"http with another scheme", web.ID, app.MonitorPatch{Target: ptr("ftp://example.com/")}, "not an http or https URL"},
-		{"http with no host", web.ID, app.MonitorPatch{Target: ptr("https:///path")}, "not an http or https URL"},
-		{"interval", m.ID, app.MonitorPatch{Interval: ptr(7 * time.Second)}, "invalid interval 7s"},
-		{"timeout above its interval", m.ID, app.MonitorPatch{Interval: ptr(30 * time.Second), Timeout: ptr(31 * time.Second)}, "the timeout 31s is longer than the interval 30s"},
-		{"timeout above the group's interval", m.ID, app.MonitorPatch{Timeout: ptr(11 * time.Second)}, "the timeout 11s is longer than the interval 10s"},
-		{"timeout in the wrong unit", m.ID, app.MonitorPatch{Timeout: ptr(time.Duration(5))}, "the timeout 5ns is too short"},
-		{"negative timeout", m.ID, app.MonitorPatch{Timeout: ptr(-time.Second)}, "too short"},
-		{"spread", m.ID, app.MonitorPatch{SpreadN: ptr(-1)}, "spread_n must be from 1 to 1000"},
-		{"fail threshold", m.ID, app.MonitorPatch{FailThreshold: ptr(1001)}, "fail_threshold must be from 1"},
-		{"recover threshold", m.ID, app.MonitorPatch{RecoverThreshold: ptr(-2)}, "recover_threshold must be from 1"},
-		{"IP family", m.ID, app.MonitorPatch{IPFamily: ptr(domain.IPFamily("ipx"))}, `unknown IP family "ipx"`},
-		{"tag with a comma", m.ID, app.MonitorPatch{Tags: ptr([]string{"a,b"})}, "holds a comma"},
-		{"secret that is not stored", m.ID, app.MonitorPatch{Params: ptr(map[string]string{"password": "***"})}, "no value is stored"},
+		{"no name", m.ID, app.MonitorPatch{Name: new(" ")}, "required"},
+		{"no target", m.ID, app.MonitorPatch{Target: new("")}, "required"},
+		{"tcp with no port", m.ID, app.MonitorPatch{Target: new("192.0.2.1")}, "needs a host and a port"},
+		{"tcp with no host", m.ID, app.MonitorPatch{Target: new(":443")}, "needs a host and a port"},
+		{"http with another scheme", web.ID, app.MonitorPatch{Target: new("ftp://example.com/")}, "not an http or https URL"},
+		{"http with no host", web.ID, app.MonitorPatch{Target: new("https:///path")}, "not an http or https URL"},
+		{"interval", m.ID, app.MonitorPatch{Interval: new(7 * time.Second)}, "invalid interval 7s"},
+		{"timeout above its interval", m.ID, app.MonitorPatch{Interval: new(30 * time.Second), Timeout: new(31 * time.Second)}, "the timeout 31s is longer than the interval 30s"},
+		{"timeout above the group's interval", m.ID, app.MonitorPatch{Timeout: new(11 * time.Second)}, "the timeout 11s is longer than the interval 10s"},
+		{"timeout in the wrong unit", m.ID, app.MonitorPatch{Timeout: new(time.Duration(5))}, "the timeout 5ns is too short"},
+		{"negative timeout", m.ID, app.MonitorPatch{Timeout: new(-time.Second)}, "too short"},
+		{"spread", m.ID, app.MonitorPatch{SpreadN: new(-1)}, "spread_n must be from 1 to 1000"},
+		{"fail threshold", m.ID, app.MonitorPatch{FailThreshold: new(1001)}, "fail_threshold must be from 1"},
+		{"recover threshold", m.ID, app.MonitorPatch{RecoverThreshold: new(-2)}, "recover_threshold must be from 1"},
+		{"IP family", m.ID, app.MonitorPatch{IPFamily: new(domain.IPFamily("ipx"))}, `unknown IP family "ipx"`},
+		{"tag with a comma", m.ID, app.MonitorPatch{Tags: new([]string{"a,b"})}, "holds a comma"},
+		{"secret that is not stored", m.ID, app.MonitorPatch{Params: new(map[string]string{"password": "***"})}, "no value is stored"},
 	} {
 		_, err := svc.EditMonitor(ctx, c.id, c.p)
 		wantInvalid(t, "edit, "+c.name, err, c.text)
@@ -113,7 +111,7 @@ func TestOneValidation(t *testing.T) {
 			}
 		}
 	}
-	_, err = svc.EditMonitor(ctx, m.ID, app.MonitorPatch{GroupID: ptr(domain.GroupID("none"))})
+	_, err = svc.EditMonitor(ctx, m.ID, app.MonitorPatch{GroupID: new(domain.GroupID("none"))})
 	wantInvalid(t, "edit, unknown group", err, "group none not found")
 	req := good
 	req.GroupID = "none"
@@ -160,8 +158,8 @@ func TestEditMonitorChangesOnlyWhatItNames(t *testing.T) {
 		t.Errorf("an empty edit: %+v %v, want %+v", got, err, want)
 	}
 	got, err = svc.EditMonitor(ctx, m.ID, app.MonitorPatch{
-		Name: ptr("web 2"), Target: ptr(" https://example.net/ "), GroupID: &g.ID, Timeout: ptr(20 * time.Second),
-		Params: ptr(map[string]string{"authorization": "***", "expect_status": "204"}), Type: ptr(domain.CheckHTTP),
+		Name: new("web 2"), Target: new(" https://example.net/ "), GroupID: &g.ID, Timeout: new(20 * time.Second),
+		Params: new(map[string]string{"authorization": "***", "expect_status": "204"}), Type: new(domain.CheckHTTP),
 	})
 	want.Name, want.Target, want.GroupID, want.Timeout = "web 2", "https://example.net/", g.ID, 20*time.Second
 	want.Params = map[string]string{"authorization": "***", "expect_status": "204"}
@@ -178,13 +176,13 @@ func TestEditMonitorChangesOnlyWhatItNames(t *testing.T) {
 
 	// 0 and "" go back to the defaults.
 	got, err = svc.EditMonitor(ctx, m.ID, app.MonitorPatch{
-		Timeout: ptr(time.Duration(0)), FailThreshold: ptr(0), GroupID: ptr(domain.GroupID("")), Tags: ptr([]string{}), Params: ptr(map[string]string{}),
+		Timeout: new(time.Duration(0)), FailThreshold: new(0), GroupID: new(domain.GroupID("")), Tags: new([]string{}), Params: new(map[string]string{}),
 	})
 	if err != nil || got.Timeout != 0 || got.FailThreshold != domain.DefaultFailThreshold || got.GroupID == g.ID || len(got.Tags) != 0 || len(got.Params) != 0 {
 		t.Errorf("back to the defaults: %+v %v", got, err)
 	}
 
-	_, err = svc.EditMonitor(ctx, m.ID, app.MonitorPatch{Type: ptr(domain.CheckTCP)})
+	_, err = svc.EditMonitor(ctx, m.ID, app.MonitorPatch{Type: new(domain.CheckTCP)})
 	wantInvalid(t, "another type", err, "add a new monitor")
 	if _, err := svc.EditMonitor(ctx, "none", app.MonitorPatch{}); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("unknown monitor: %v", err)
@@ -230,7 +228,7 @@ func TestEditTakesEffectAtTheNextCheck(t *testing.T) {
 	if obs, err := svc.CheckNow(ctx, m.ID); err != nil || obs.HTTPStatus != 200 {
 		t.Fatalf("first check: %+v %v", obs, err)
 	}
-	if _, err := svc.EditMonitor(ctx, m.ID, app.MonitorPatch{Target: ptr(answer(204)), Params: ptr(map[string]string{"expect_status": "204"})}); err != nil {
+	if _, err := svc.EditMonitor(ctx, m.ID, app.MonitorPatch{Target: new(answer(204)), Params: new(map[string]string{"expect_status": "204"})}); err != nil {
 		t.Fatal(err)
 	}
 	if obs, err := svc.CheckNow(ctx, m.ID); err != nil || obs.HTTPStatus != 204 || obs.Outcome != domain.OutcomeOK {
@@ -354,16 +352,16 @@ func TestEditAndDeleteGroups(t *testing.T) {
 		p    app.GroupPatch
 		text string
 	}{
-		"no name":               {a.ID, app.GroupPatch{Name: ptr("")}, "name is required"},
-		"interval":              {a.ID, app.GroupPatch{Interval: ptr("7s")}, "invalid interval 7s"},
-		"interval that is none": {a.ID, app.GroupPatch{Interval: ptr("often")}, `"often" is not a duration`},
+		"no name":               {a.ID, app.GroupPatch{Name: new("")}, "name is required"},
+		"interval":              {a.ID, app.GroupPatch{Interval: new("7s")}, "invalid interval 7s"},
+		"interval that is none": {a.ID, app.GroupPatch{Interval: new("often")}, `"often" is not a duration`},
 		"cycle":                 {a.ID, app.GroupPatch{ParentID: &b.ID}, "cycle"},
 		"own parent":            {a.ID, app.GroupPatch{ParentID: &a.ID}, "cycle"},
-		"unknown parent":        {a.ID, app.GroupPatch{ParentID: ptr(domain.GroupID("none"))}, "missing parent (none)"},
-		"tag with a comma":      {a.ID, app.GroupPatch{Tags: ptr([]string{"x,y"})}, "holds a comma"},
-		"root renamed":          {root, app.GroupPatch{Name: ptr("top")}, "keeps its name"},
+		"unknown parent":        {a.ID, app.GroupPatch{ParentID: new(domain.GroupID("none"))}, "missing parent (none)"},
+		"tag with a comma":      {a.ID, app.GroupPatch{Tags: new([]string{"x,y"})}, "holds a comma"},
+		"root renamed":          {root, app.GroupPatch{Name: new("top")}, "keeps its name"},
 		"root moved":            {root, app.GroupPatch{ParentID: &a.ID}, "has no parent"},
-		"second root":           {a.ID, app.GroupPatch{Name: ptr("root"), ParentID: ptr(domain.GroupID(""))}, `the root group is called "root"`},
+		"second root":           {a.ID, app.GroupPatch{Name: new("root"), ParentID: new(domain.GroupID(""))}, `the root group is called "root"`},
 	} {
 		_, err := svc.EditGroup(ctx, c.id, c.p)
 		wantInvalid(t, name, err, c.text)
@@ -379,17 +377,17 @@ func TestEditAndDeleteGroups(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = svc.EditGroup(ctx, a.ID, app.GroupPatch{Interval: ptr("30s")})
+	_, err = svc.EditGroup(ctx, a.ID, app.GroupPatch{Interval: new("30s")})
 	wantInvalid(t, "interval below a timeout", err, `monitor "slow": the timeout 45s is longer than the interval 30s`)
 
-	got, err := svc.EditGroup(ctx, b.ID, app.GroupPatch{Name: ptr("b2"), ParentID: ptr(domain.GroupID("")), Interval: ptr("5m"), Tags: ptr([]string{"x"})})
+	got, err := svc.EditGroup(ctx, b.ID, app.GroupPatch{Name: new("b2"), ParentID: new(domain.GroupID("")), Interval: new("5m"), Tags: new([]string{"x"})})
 	if want := (domain.Group{ID: b.ID, Name: "b2", IntervalNs: int64(5 * time.Minute), Tags: []string{"x"}}); err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("edit: %+v %v, want %+v", got, err, want)
 	}
-	if got, err = svc.EditGroup(ctx, b.ID, app.GroupPatch{Interval: ptr("")}); err != nil || got.IntervalNs != 0 || got.Name != "b2" {
+	if got, err = svc.EditGroup(ctx, b.ID, app.GroupPatch{Interval: new("")}); err != nil || got.IntervalNs != 0 || got.Name != "b2" {
 		t.Errorf("interval back to inherit: %+v %v", got, err)
 	}
-	if _, err := svc.EditGroup(ctx, root, app.GroupPatch{Interval: ptr("5m"), Name: ptr("root")}); err != nil {
+	if _, err := svc.EditGroup(ctx, root, app.GroupPatch{Interval: new("5m"), Name: new("root")}); err != nil {
 		t.Errorf("interval of the root group: %v", err)
 	}
 	if _, err := svc.EditGroup(ctx, "none", app.GroupPatch{}); !errors.Is(err, store.ErrNotFound) {
@@ -424,14 +422,14 @@ func TestEditRepairsBadGroups(t *testing.T) {
 	svc, st := setupSvc(t)
 	ctx := context.Background()
 	for _, id := range []domain.GroupID{"a", "b"} {
-		if err := st.UpsertGroup(ctx, domain.Group{ID: id, Name: string(id), ParentID: ptr(domain.GroupID("gone"))}); err != nil {
+		if err := st.UpsertGroup(ctx, domain.Group{ID: id, Name: string(id), ParentID: new(domain.GroupID("gone"))}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	_, err := svc.EditGroup(ctx, "a", app.GroupPatch{Name: ptr("a2")})
+	_, err := svc.EditGroup(ctx, "a", app.GroupPatch{Name: new("a2")})
 	wantInvalid(t, "an edit that repairs nothing", err, "missing parent (gone)")
 	for _, id := range []domain.GroupID{"a", "b"} {
-		if _, err := svc.EditGroup(ctx, id, app.GroupPatch{ParentID: ptr(domain.GroupID(""))}); err != nil {
+		if _, err := svc.EditGroup(ctx, id, app.GroupPatch{ParentID: new(domain.GroupID(""))}); err != nil {
 			t.Errorf("repair %s: %v", id, err)
 		}
 	}

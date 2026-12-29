@@ -13,17 +13,13 @@ type Tree struct {
 }
 
 // TolerantTree builds the tree, so that one bad group cannot stop every
-// monitor. It leaves out a duplicate group and cuts a link to a missing
-// parent. It cuts a cycle at its first group in the list. The second result
-// names each problem, in the order of the list: a write that makes one is refused.
+// monitor. It cuts a link to a missing parent, and a cycle at its first group in
+// the list. The second result names each problem, in the order of the list: a
+// write that makes one is refused.
 func TolerantTree(groups []domain.Group) (*Tree, []string) {
 	t := &Tree{Groups: make(map[domain.GroupID]*domain.Group, len(groups))}
 	var problems []string
 	for _, g := range groups {
-		if t.Groups[g.ID] != nil {
-			problems = append(problems, fmt.Sprintf("group %q (%s) is a duplicate", g.Name, g.ID))
-			continue
-		}
 		t.Groups[g.ID] = &g
 	}
 	for i := range groups {

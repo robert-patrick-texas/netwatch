@@ -253,7 +253,7 @@ func checkMonitor(m *domain.Monitor, ep *domain.Endpoint, groups []domain.Group)
 	if tree.Groups[m.PrimaryGroup] == nil {
 		return domain.Invalidf("group %s not found", m.PrimaryGroup)
 	}
-	if err := checkInterval(time.Duration(m.IntervalNs)); err != nil {
+	if err := domain.CheckInterval(time.Duration(m.IntervalNs)); err != nil {
 		return err
 	}
 	if t := time.Duration(m.TimeoutNs); t != 0 && t < minTimeout {
@@ -299,14 +299,6 @@ func checkTarget(typ domain.CheckType, target string) error {
 	case domain.CheckICMP, domain.CheckTLS, domain.CheckDNS, domain.CheckSSH:
 	default:
 		return domain.Invalidf("unsupported check type %q", typ)
-	}
-	return nil
-}
-
-// checkInterval accepts the intervals of the scheduler, and 0 for "inherit".
-func checkInterval(d time.Duration) error {
-	if d != 0 && !domain.ValidInterval(d) {
-		return domain.Invalidf("invalid interval %s: use 10s, 30s, 1m, 5m, 10m or 15m", d)
 	}
 	return nil
 }
