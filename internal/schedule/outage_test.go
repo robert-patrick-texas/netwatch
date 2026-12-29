@@ -83,7 +83,8 @@ func refuse(id domain.MonitorID, err error) func(string, domain.MonitorID) error
 	}
 }
 
-// faultStore is a store that fails on demand.
+// faultStore is a store that fails on demand. The reads before a check now do
+// not fail: that check stands for one of the schedule, which needs no read.
 type faultStore struct {
 	store.Store
 	f *faults
@@ -110,13 +111,6 @@ func (s faultStore) ListMonitors(ctx context.Context) ([]domain.Monitor, error) 
 		return nil, err
 	}
 	return s.Store.ListMonitors(ctx)
-}
-
-func (s faultStore) GetEndpoint(ctx context.Context, id domain.EndpointID) (domain.Endpoint, error) {
-	if err := s.f.at("GetEndpoint", ""); err != nil {
-		return domain.Endpoint{}, err
-	}
-	return s.Store.GetEndpoint(ctx, id)
 }
 
 func (s faultStore) ApplyObservation(ctx context.Context, obs domain.Observation) (bool, error) {
@@ -818,6 +812,25 @@ func TestSpoolThatTakesNothing(t *testing.T) {
 	}
 }
 
+// TestSpoolThatTakesNothingAfterAnOutage has one database fault while the spool
+// is out of order. Nothing waits then, so only a new result can show that the
+// database is back.
+func TestSpoolThatTakesNothingAfterAnOutage(t *testing.T) {
+	r := newRig(t, "m1")
+	r.stored("m1", good)
+	r.must(r.sp.Close())
+	r.f.set(every(errDown))
+	if _, err := r.check("m1", fail); err == nil || errors.Is(err, schedule.ErrWaits) {
+		t.Fatalf("err = %v, want one that says that the result is lost", err)
+	}
+	r.f.set(nil)
+	at := r.stored("m1", fail, fail, fail)
+	r.wantNotices(note("open", "m1", at[2]))
+	if r.sched.DatabaseDown() {
+		t.Error("the database still counts as down")
+	}
+}
+
 // TestDeletedMonitorLeavesNothing deletes a monitor whose results wait.
 func TestDeletedMonitorLeavesNothing(t *testing.T) {
 	r := newRig(t, "m1", "m2")
@@ -864,6 +877,26 @@ func TestTextThatPostgreSQLRefusesIsCleaned(t *testing.T) {
 	r.must(err)
 	if want := "banner \uFFFD end"; len(obs) != 1 || obs[0].Message != want {
 		t.Fatalf("message = %q, want %q", obs[0].Message, want)
+	}
+
+	// A long one does not fill the spool. 0.1.0 put it there as it came.
+	before := r.sp.Size()
+	r.probe.message = strings.Repeat("x", 1<<20)
+	r.stored("m1", fail)
+	if n := r.sp.Size() - before; n > 2000 {
+		t.Errorf("the result takes %d bytes in the spool", n)
+	}
+	r.must(r.sp.Accept(bg, domain.Observation{ID: "old", MonitorID: "m1", Outcome: fail, Sent: 1, FinishedAt: r.clk.Now(), Message: "a\x00" + r.probe.message}))
+	r.sched.Replay(bg)
+	all, err := r.st.ListObservations(bg, "m1", 10)
+	r.must(err)
+	for _, o := range all {
+		if len(o.Message) > 600 || strings.Contains(o.Message, "\x00") {
+			t.Errorf("result %s has a message of %d bytes", o.ID, len(o.Message))
+		}
+	}
+	if len(all) != 3 {
+		t.Errorf("%d results, want 3", len(all))
 	}
 }
 

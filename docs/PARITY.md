@@ -11,7 +11,7 @@ needs, and a route with no access test fails the tests.
 | **Show settings** · **CLI:** `show` · **Web UI:** monitor page · **TUI:** —<br>**HTTP API:** `GET /api/v1/monitors/:id/config`<br>**Notes:** `interval` 0 is the group's, `timeout` 0 is the default; secrets read `***` |
 | **Edit monitor** · **CLI:** `edit` · **Web UI:** form · **TUI:** —<br>**HTTP API:** `PATCH /api/v1/monitors/:id`<br>**Notes:** only the fields sent change, from the next check on. `params` replaces every parameter, and `***` keeps the stored value; the CLI changes only the parameters given. The type cannot change |
 | **Delete monitor** · **CLI:** `delete --yes` · **Web UI:** yes · **TUI:** —<br>**HTTP API:** `DELETE /api/v1/monitors/:id`<br>**Notes:** its history, incidents and waiting notifications go too, and no channel is told. Without `--yes`, the CLI says what would go and exits with 2 |
-| **Check now** · **CLI:** `check` · **Web UI:** yes, and after add · **TUI:** —<br>**HTTP API:** `POST /api/v1/monitors/:id/check` |
+| **Check now** · **CLI:** `check` · **Web UI:** yes, and after add · **TUI:** —<br>**HTTP API:** `POST /api/v1/monitors/:id/check`<br>**Notes:** the check goes on when the client leaves, and its result counts |
 | **History** · **CLI:** `history` · **Web UI:** monitor page · **TUI:** —<br>**HTTP API:** `GET /api/v1/monitors/:id`<br>**Notes:** the newest 50 observations; `?limit=` from 1 to 1000 |
 | **Pause / resume** · **CLI:** `pause`/`resume` · **Web UI:** yes · **TUI:** yes<br>**HTTP API:** `POST /api/v1/monitors/:id/pause\|resume` |
 | **Maintenance** · **CLI:** `maint` · **Web UI:** yes · **TUI:** —<br>**HTTP API:** `POST /api/v1/monitors/:id/maintenance?duration=30m`<br>**Notes:** default 1h; `?clear=1` ends it |

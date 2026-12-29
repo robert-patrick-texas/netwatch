@@ -337,14 +337,15 @@ func run(parent context.Context, args []string, errOut io.Writer) int {
 			code = 1
 		}
 	}
-	// Stop in order: listeners, then the jobs and the scheduler. The deferred
-	// closes of the spool, which syncs it, and of the store run last.
+	// Stop in order: the checks and the jobs, or a check that a client waits for
+	// would hold up the listeners, and then the listeners. The deferred closes of
+	// the spool, which syncs it, and of the store run last.
+	cancel()
 	shutdownCtx, c := context.WithTimeout(context.Background(), 5*time.Second)
 	defer c()
 	apiSrv.EndStreams() // Shutdown waits for open requests, and a stream has no end of its own
 	_ = httpSrv.Shutdown(shutdownCtx)
 	_ = unixSrv.Shutdown(shutdownCtx)
-	cancel()
 	jobs.Wait()
 	sched.Stop()
 	return code

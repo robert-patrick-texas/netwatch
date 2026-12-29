@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 	"time"
@@ -11,6 +12,10 @@ import (
 	"netwatch/internal/domain"
 	"netwatch/internal/netutil"
 )
+
+// maxBanner is how much of the first line is read. RFC 4253 allows 255 bytes.
+// A target can send a line that never ends.
+const maxBanner = 1024
 
 // SSHProbe checks TCP reachability and optional SSH banner (no auth by default).
 type SSHProbe struct{}
@@ -36,11 +41,11 @@ func (p *SSHProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.O
 		return obs, nil
 	}
 	defer conn.Close()
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
+	defer context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })()
+	line, err := bufio.NewReader(io.LimitReader(conn, maxBanner)).ReadString('\n')
+	if err == io.EOF && len(line) == maxBanner {
+		err = fmt.Errorf("no line end in the first %d bytes", maxBanner)
 	}
-	br := bufio.NewReader(conn)
-	line, err := br.ReadString('\n')
 	obs.FinishedAt = time.Now().UTC()
 	obs.ElapsedNs = time.Since(startMono).Nanoseconds()
 	if err != nil {

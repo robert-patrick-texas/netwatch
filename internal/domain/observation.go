@@ -1,6 +1,10 @@
 package domain
 
-import "time"
+import (
+	"strings"
+	"time"
+	"unicode"
+)
 
 // Observation is one scheduled window result (single or spread aggregate).
 // Schema is the shared contract between probes, spool, store, and clients.
@@ -51,4 +55,30 @@ type Latest struct {
 	JitterNs      int64
 	CollectorSelf bool
 	Recent        []Outcome // oldest first; the last one is that of this result
+}
+
+// maxMessage is how many characters of a message are kept. Each row of the status
+// list carries one.
+const maxMessage = 500
+
+// CleanMessage makes a message fit to store and to show. A target can put
+// anything in it: a NUL, which PostgreSQL does not take, a sequence that controls
+// the reader's terminal, or a megabyte of text.
+func CleanMessage(s string) string {
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsPrint(r):
+			return r
+		case unicode.IsSpace(r):
+			return ' '
+		}
+		return -1
+	}, s)
+	n := 0
+	for i := range s {
+		if n++; n > maxMessage {
+			return s[:i] + "…"
+		}
+	}
+	return s
 }

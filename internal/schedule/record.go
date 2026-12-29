@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"netwatch/internal/domain"
@@ -35,40 +34,96 @@ const (
 // ErrWaits means that the result is safe in the spool, and not yet in the store.
 var ErrWaits = errors.New("the result waits in the spool: the database has not taken it yet")
 
-// persist puts a new result in the spool and records it. It returns an error
-// when the result is not in the store. Then it waits in the spool for Replay,
-// if the spool took it. When the spool takes nothing, the store still can.
+// errNotTried means that a result must wait before it goes to the store.
+var errNotTried = errors.New("the database is down, or older results of the monitor wait")
+
+// persist puts a new result in the spool, and then records it. It returns an
+// error when the result is not in the store. Then it waits in the spool for
+// Replay, if the spool took it. When the spool takes nothing, the store still can.
 func (s *Scheduler) persist(ctx context.Context, obs domain.Observation) error {
-	// A result never passes an older one of its monitor. While the database is
-	// down, do not wait for it, or for a replay that does.
-	wait := s.storeDown.Load()
-	if !wait {
-		s.recordMu.Lock()
-		defer s.recordMu.Unlock()
-		wait = s.storeDown.Load() || s.Spool.Holds(obs.MonitorID)
-	}
 	if obs.ID == "" {
 		obs.ID = domain.ObservationID(domain.NewID())
 	}
+	obs.Message = domain.CleanMessage(obs.Message)
+	s.mu.Lock()
+	s.running[obs.MonitorID] = obs.ID // Replay leaves it to this worker
+	s.mu.Unlock()
+
+	// The spool comes first, and waits for nothing: a crash loses a result that
+	// is only in memory.
+	down := s.storeDown()
 	spoolErr := s.Spool.Accept(ctx, obs)
 	if spoolErr != nil {
 		s.Log.Error("the spool takes no result", "err", spoolErr)
+		down = nil // the store is the only chance left: try it
 	}
-	var storeErr error
-	if !wait {
-		storeErr = s.record(ctx, obs, false)
-		if storeErr == nil || errors.Is(storeErr, store.ErrNoMonitor) {
-			return storeErr
-		}
-	}
-	if spoolErr != nil {
+	storeErr := s.recordNew(ctx, obs, down)
+	switch {
+	case storeErr == nil, errors.Is(storeErr, store.ErrNoMonitor):
+		return storeErr
+	case spoolErr != nil:
 		return fmt.Errorf("the result is lost: %w", errors.Join(spoolErr, storeErr))
 	}
 	return ErrWaits // the log has the reason
 }
 
+// recordNew records a new result when its turn comes. A worker does not wait for
+// a database that is down: it gives up when down is closed.
+func (s *Scheduler) recordNew(ctx context.Context, obs domain.Observation, down <-chan struct{}) error {
+	if isClosed(down) {
+		return errNotTried
+	}
+	waitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
+	defer cancel()
+	select {
+	case s.recording <- struct{}{}:
+		defer func() { <-s.recording }()
+	case <-down:
+		return errNotTried
+	case <-waitCtx.Done():
+		return errNotTried
+	}
+	// A result never passes an older one of its monitor. No newer one can be
+	// there, as a monitor runs one check at a time.
+	if isClosed(down) || s.Spool.OthersWait(obs.ID, obs.MonitorID) {
+		return errNotTried
+	}
+	return s.record(ctx, obs, false)
+}
+
+// storeDown returns a channel that is closed while the database takes no results.
+func (s *Scheduler) storeDown() <-chan struct{} {
+	s.downMu.Lock()
+	defer s.downMu.Unlock()
+	return s.down
+}
+
+// setStoreDown reports whether that is news.
+func (s *Scheduler) setStoreDown(down bool) bool {
+	s.downMu.Lock()
+	defer s.downMu.Unlock()
+	if isClosed(s.down) == down {
+		return false
+	}
+	if down {
+		close(s.down)
+	} else {
+		s.down = make(chan struct{})
+	}
+	return true
+}
+
+func isClosed(c <-chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
+}
+
 // record moves one result from the spool to the store: the one step for a new
-// result and for one that waited. The caller holds recordMu.
+// result and for one that waited. The caller holds the token of recording.
 //
 // All that a result changes is one transaction, and only a result that is new
 // in the store changes anything. So it counts once, also when a crash comes
@@ -76,8 +131,6 @@ func (s *Scheduler) persist(ctx context.Context, obs domain.Observation) error {
 func (s *Scheduler) record(ctx context.Context, obs domain.Observation, waited bool) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
 	defer cancel()
-	// PostgreSQL takes no NUL and no bad UTF-8 in a text. A target can send both.
-	obs.Message = strings.ToValidUTF8(strings.ReplaceAll(obs.Message, "\x00", ""), "\uFFFD")
 	isNew := false
 	m, err := s.Store.GetMonitor(ctx, obs.MonitorID)
 	if store.IsNotFound(err) {
@@ -92,19 +145,21 @@ func (s *Scheduler) record(ctx context.Context, obs domain.Observation, waited b
 			return s.advanceState(ctx, tx, m, obs, waited)
 		})
 	}
-	switch {
-	case errors.Is(err, store.ErrNoMonitor):
-		s.Log.Info("result dropped: its monitor was deleted", "monitor", obs.MonitorID)
-	case err != nil:
-		if store.Unavailable(err) && !s.storeDown.Swap(true) {
+	gone := errors.Is(err, store.ErrNoMonitor)
+	if err != nil && !gone {
+		if store.Unavailable(err) && s.setStoreDown(true) {
 			s.Log.Error("the database takes no results; they wait in the spool", "err", err)
 		}
 		return err
-	case isNew:
+	}
+	if s.setStoreDown(false) {
+		s.Log.Info("the database takes results again")
+	}
+	if gone {
+		s.Log.Info("result dropped: its monitor was deleted", "monitor", obs.MonitorID)
+	}
+	if isNew {
 		s.stored.Add(1)
-		if s.storeDown.Swap(false) {
-			s.Log.Info("the database takes results again")
-		}
 	}
 	s.Spool.Commit(obs.ID)
 	return err
@@ -187,6 +242,10 @@ func (s *Scheduler) replayPass(ctx context.Context) int {
 	held := map[domain.MonitorID]bool{}    // an older result of the monitor must go first
 	refused := map[domain.MonitorID]bool{} // in this pass
 	waiting := s.Spool.Waiting()
+	// A new result that its worker is about to record does not need a replay.
+	s.mu.Lock()
+	waiting = slices.DeleteFunc(waiting, func(w spool.Waiting) bool { return s.running[w.Monitor] == w.ID })
+	s.mu.Unlock()
 	// Else a few monitors that always meet a fault, such as a locked row, end
 	// each pass before the others get a turn.
 	slices.SortStableFunc(waiting, func(a, b spool.Waiting) int { return cmp.Compare(s.faults[a.Monitor], s.faults[b.Monitor]) })
@@ -223,8 +282,8 @@ func (s *Scheduler) replayPass(ctx context.Context) int {
 var errGone = errors.New("stored by now")
 
 func (s *Scheduler) replayOne(ctx context.Context, id domain.ObservationID, m domain.MonitorID) (domain.Observation, error) {
-	s.recordMu.Lock()
-	defer s.recordMu.Unlock()
+	s.recording <- struct{}{}
+	defer func() { <-s.recording }()
 	obs, ok, err := s.Spool.Read(id)
 	if err != nil {
 		s.Log.Error("spool read", "err", err)
@@ -233,6 +292,7 @@ func (s *Scheduler) replayOne(ctx context.Context, id domain.ObservationID, m do
 	if !ok {
 		return obs, errGone
 	}
+	obs.Message = domain.CleanMessage(obs.Message) // 0.1.0 put it in its spool as it came
 	return obs, s.record(ctx, obs, true)
 }
 

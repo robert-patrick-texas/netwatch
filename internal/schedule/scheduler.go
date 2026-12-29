@@ -52,28 +52,30 @@ type Scheduler struct {
 	Log     *slog.Logger
 	Metrics Metrics
 
-	mu      sync.Mutex
-	running map[domain.MonitorID]bool
+	mu sync.Mutex
+	// running holds the monitors with a check in progress, and its result from the
+	// moment when there is one.
+	running map[domain.MonitorID]domain.ObservationID
 	marks   map[domain.MonitorID]slotMark
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
 
-	readFailed atomic.Bool // the last read of the monitors and groups failed
-	// What the log already says, so that a tick does not say it again. Only tick uses it.
+	// Every check runs on ctx, which only Stop ends. mu guards the end, so that
+	// no check starts after it.
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+
+	readFailed atomic.Bool // the last read of the config failed
+	// Only tick uses these two: the last config that could be read, and what the
+	// log already says, so that a tick does not say it again.
+	config        config
 	groupProblems []string
 
-	// The last monitors, groups and endpoints that could be read. The checks go
-	// on with them while the database is down. mu guards the endpoints; only
-	// tick uses the others.
-	monitors  []domain.Monitor
-	groups    []domain.Group
-	endpoints map[domain.EndpointID]domain.Endpoint
-
-	// recordMu lets one result at a time into the store, so that the results
-	// of a monitor stay in order.
-	recordMu  sync.Mutex
-	storeDown atomic.Bool  // the last write failed, and the database was at fault
-	stored    atomic.Int64 // results stored by this run
+	// recording holds one token, which lets one result at a time into the store,
+	// so that the results of a monitor stay in order.
+	recording chan struct{}
+	downMu    sync.Mutex
+	down      chan struct{} // closed while the last write failed, and the database was at fault
+	stored    atomic.Int64  // results stored by this run
 	// Only Replay uses these three.
 	faults          map[domain.MonitorID]int // database faults in a row
 	refusals        map[domain.ObservationID]refusal
@@ -83,6 +85,14 @@ type Scheduler struct {
 	// stores the result, at each change of state and for each result that keeps
 	// a monitor down or degraded.
 	OnStateChange func(ctx context.Context, st store.Store, m domain.Monitor, c domain.StateChange) error
+}
+
+// config is what the checks need from the store. They go on with the last one
+// while the database is down.
+type config struct {
+	monitors  []domain.Monitor
+	groups    []domain.Group
+	endpoints map[domain.EndpointID]domain.Endpoint
 }
 
 func New(st store.Store, sp *spool.Spool, probes *probe.Registry, clk clock.Clock, workers int, log *slog.Logger) *Scheduler {
@@ -95,6 +105,7 @@ func New(st store.Store, sp *spool.Spool, probes *probe.Registry, clk clock.Cloc
 	if log == nil {
 		log = slog.Default()
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	return &Scheduler{
 		Store:           st,
 		Spool:           sp,
@@ -102,27 +113,39 @@ func New(st store.Store, sp *spool.Spool, probes *probe.Registry, clk clock.Cloc
 		Clock:           clk,
 		Workers:         workers,
 		Log:             log,
-		running:         make(map[domain.MonitorID]bool),
+		running:         make(map[domain.MonitorID]domain.ObservationID),
 		marks:           make(map[domain.MonitorID]slotMark),
-		endpoints:       make(map[domain.EndpointID]domain.Endpoint),
+		ctx:             ctx,
+		cancel:          cancel,
+		recording:       make(chan struct{}, 1),
+		down:            make(chan struct{}),
 		faults:          make(map[domain.MonitorID]int),
 		refusals:        make(map[domain.ObservationID]refusal),
 		refusedMonitors: make(map[domain.MonitorID]*refusedMonitor),
 	}
 }
 
-// Start runs the checks, and the replay of the results that wait in the spool.
+// Start runs the checks, and the replay of the results that wait in the spool,
+// until ctx ends or Stop is called.
 func (s *Scheduler) Start(ctx context.Context) {
-	ctx, s.cancel = context.WithCancel(ctx)
-	s.wg.Go(func() { s.loop(ctx) })
-	s.wg.Go(func() { s.replayLoop(ctx) })
+	context.AfterFunc(ctx, s.cancel)
+	s.wg.Go(func() { s.loop(s.ctx) })
+	s.wg.Go(func() { s.replayLoop(s.ctx) })
 }
 
+// Stop ends the checks and waits for them.
 func (s *Scheduler) Stop() {
-	if s.cancel != nil {
-		s.cancel()
-	}
+	s.mu.Lock()
+	s.cancel()
+	s.mu.Unlock()
 	s.wg.Wait()
+}
+
+// free lets the next check of a monitor run.
+func (s *Scheduler) free(id domain.MonitorID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.running, id)
 }
 
 func (s *Scheduler) loop(ctx context.Context) {
@@ -149,17 +172,17 @@ type turn struct {
 }
 
 func (s *Scheduler) tick(ctx context.Context, sem chan struct{}) {
-	monitors, groups := s.readConfig(ctx)
+	cfg := s.readConfig(ctx)
 	if ctx.Err() != nil {
 		return
 	}
-	tree, problems := policy.TolerantTree(groups)
+	tree, problems := policy.TolerantTree(cfg.groups)
 	s.reportGroupProblems(problems)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.Clock.Now()
-	due := s.dueTurns(monitors, tree, now)
+	due := s.dueTurns(cfg.monitors, tree, now)
 	if len(due) == 0 {
 		return
 	}
@@ -173,17 +196,17 @@ func (s *Scheduler) tick(ctx context.Context, sem chan struct{}) {
 	for _, t := range due[:min(len(due), cap(sem)-len(sem))] {
 		id := t.monitor.ID
 		sem <- struct{}{}
-		s.running[id] = true
+		s.running[id] = ""
 		s.marks[id] = t.mark
 		s.Metrics.MissedWork.Add(t.missed)
 		s.wg.Go(func() {
-			defer func() {
-				s.mu.Lock()
-				delete(s.running, id)
-				s.mu.Unlock()
-				<-sem
-			}()
-			_ = s.runOne(ctx, t.monitor, t.eff)
+			defer func() { s.free(id); <-sem }()
+			ep, ok := cfg.endpoints[t.monitor.EndpointID]
+			if !ok {
+				s.Log.Error("the monitor has no endpoint in the database", "monitor", id)
+				return
+			}
+			_ = s.runOne(ctx, t.monitor, ep, t.eff)
 		})
 	}
 }
@@ -192,55 +215,40 @@ func (s *Scheduler) tick(ctx context.Context, sem chan struct{}) {
 // delays the checks and does not stop them.
 const readTimeout = 5 * time.Second
 
-// readConfig returns the monitors and groups, or the last ones that could be
-// read: a target can fail while the database is down.
-func (s *Scheduler) readConfig(parent context.Context) ([]domain.Monitor, []domain.Group) {
+// readConfig returns the config, or the last one that could be read: a target can
+// fail while the database is down.
+func (s *Scheduler) readConfig(parent context.Context) config {
 	ctx, cancel := context.WithTimeout(parent, readTimeout)
 	defer cancel()
-	monitors, err := s.Store.ListMonitors(ctx)
-	var groups []domain.Group
+	// The endpoints come first: a monitor that goes in between is then not in the
+	// list, and one that comes in between runs no check yet.
+	cfg := config{endpoints: map[domain.EndpointID]domain.Endpoint{}}
+	eps, err := s.Store.ListEndpoints(ctx)
+	for _, ep := range eps {
+		cfg.endpoints[ep.ID] = ep
+	}
 	if err == nil {
-		groups, err = s.Store.ListGroups(ctx)
+		cfg.monitors, err = s.Store.ListMonitors(ctx)
+	}
+	if err == nil {
+		cfg.groups, err = s.Store.ListGroups(ctx)
 	}
 	switch {
 	case err == nil:
-		s.monitors, s.groups = monitors, groups
+		s.config = cfg
 		if s.readFailed.Load() {
 			s.Log.Info("the monitors and groups can be read again")
 		}
 	case !s.readFailed.Load() && parent.Err() == nil:
-		s.Log.Error("cannot read the monitors and groups; the checks go on with the last known ones", "err", err, "monitors", len(s.monitors))
+		s.Log.Error("cannot read the monitors and groups; the checks go on with the last known ones", "err", err, "monitors", len(s.config.monitors))
 	}
 	s.readFailed.Store(err != nil)
-	return s.monitors, s.groups
+	return s.config
 }
 
 // DatabaseDown reports whether the last read or write of the database failed.
 // The checks go on then, and their results wait in the spool.
-func (s *Scheduler) DatabaseDown() bool { return s.readFailed.Load() || s.storeDown.Load() }
-
-// endpoint returns the endpoint, or the last one that could be read.
-func (s *Scheduler) endpoint(ctx context.Context, id domain.EndpointID) (domain.Endpoint, error) {
-	s.mu.Lock()
-	last, known := s.endpoints[id]
-	s.mu.Unlock()
-	if known && s.storeDown.Load() {
-		return last, nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, readTimeout)
-	defer cancel()
-	ep, err := s.Store.GetEndpoint(ctx, id)
-	if err != nil {
-		if known && !store.IsNotFound(err) {
-			return last, nil
-		}
-		return ep, err
-	}
-	s.mu.Lock()
-	s.endpoints[id] = ep
-	s.mu.Unlock()
-	return ep, nil
-}
+func (s *Scheduler) DatabaseDown() bool { return s.readFailed.Load() || isClosed(s.storeDown()) }
 
 // reportGroupProblems logs a problem when it appears and when it is gone, not
 // at every tick.
@@ -273,13 +281,14 @@ func (s *Scheduler) dueTurns(monitors []domain.Monitor, tree *policy.Tree, now t
 		eff := tree.ResolveInterval(m)
 		mark := slotMark{currentSlot(m.ID, now, eff.Interval), eff.Interval}
 		prev, seen := old[m.ID]
+		_, busy := s.running[m.ID]
 		switch {
 		case !seen || prev.interval != mark.interval || mark.slot < prev.slot:
 			// Arm without firing: first observation comes from CLI/API check or the next slot.
 			// Avoids thundering herd on discover and races with add's immediate check.
 			// Also re-arm when the interval changes (slot numbers change scale) or the
 			// wall clock steps back (the old slot would hold the monitor until it catches up).
-		case mark.slot > prev.slot && s.running[m.ID]:
+		case mark.slot > prev.slot && busy:
 			// Still in-flight from prior slot: count skipped slots once, not every tick.
 			s.Metrics.MissedWork.Add(mark.slot - prev.slot)
 		case mark.slot > prev.slot:
@@ -322,10 +331,16 @@ func phaseOffset(id domain.MonitorID, interval time.Duration) int64 {
 
 // RunOnce forces a single monitor check (CLI/API), with the same no-overlap lock.
 // It claims the current schedule slot so the ticker does not immediately re-fire.
+// The end of ctx ends only the wait for the answer: the check has its slot, so
+// its result must count.
 func (s *Scheduler) RunOnce(ctx context.Context, id domain.MonitorID) (domain.Observation, error) {
 	m, err := s.Store.GetMonitor(ctx, id)
 	if err != nil {
 		return domain.Observation{}, err
+	}
+	ep, err := s.Store.GetEndpoint(ctx, m.EndpointID)
+	if err != nil {
+		return domain.Observation{}, fmt.Errorf("monitor %s endpoint: %w", id, err)
 	}
 	groups, err := s.Store.ListGroups(ctx)
 	if err != nil {
@@ -334,22 +349,21 @@ func (s *Scheduler) RunOnce(ctx context.Context, id domain.MonitorID) (domain.Ob
 	tree, _ := policy.TolerantTree(groups)
 	ev := tree.ResolveInterval(m)
 
-	s.mu.Lock()
-	if s.running[id] {
-		s.mu.Unlock()
-		return domain.Observation{}, fmt.Errorf("monitor %s %w", id, ErrRunning)
+	done := make(chan error, 1)
+	if err := s.claim(id, ev.Interval, func() {
+		err := s.runOne(s.ctx, m, ep, ev)
+		s.free(id)
+		done <- err
+	}); err != nil {
+		return domain.Observation{}, err
 	}
-	s.running[id] = true
-	s.marks[id] = slotMark{currentSlot(id, s.Clock.Now(), ev.Interval), ev.Interval}
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		delete(s.running, id)
-		s.mu.Unlock()
-	}()
-
+	select {
+	case err = <-done:
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
 	// An error here means no new observation was stored: do not return an older one.
-	if err := s.runOne(ctx, m, ev); err != nil {
+	if err != nil {
 		return domain.Observation{}, err
 	}
 	obs, err := s.Store.ListObservations(ctx, id, 1)
@@ -360,4 +374,21 @@ func (s *Scheduler) RunOnce(ctx context.Context, id domain.MonitorID) (domain.Ob
 		return domain.Observation{}, fmt.Errorf("monitor %s: %w", id, store.ErrNoMonitor)
 	}
 	return obs[0], nil
+}
+
+// claim takes the current slot of a monitor and starts check, unless a check of
+// the monitor runs or the scheduler stops.
+func (s *Scheduler) claim(id domain.MonitorID, interval time.Duration, check func()) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ctx.Err() != nil {
+		return errAborted
+	}
+	if _, busy := s.running[id]; busy {
+		return fmt.Errorf("monitor %s %w", id, ErrRunning)
+	}
+	s.running[id] = ""
+	s.marks[id] = slotMark{currentSlot(id, s.Clock.Now(), interval), interval}
+	s.wg.Go(check)
+	return nil
 }

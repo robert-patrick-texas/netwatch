@@ -219,7 +219,7 @@ func cmdAdd(args []string) int {
 		fmt.Fprintf(stderr, "first check failed: %v\n", err)
 		return ExitOK
 	}
-	fmt.Fprintf(stdout, "observation %s outcome=%s rtt_ns=%v msg=%s\n", obs.ID, obs.Outcome, obs.RTTsNs, obs.Message)
+	fmt.Fprintf(stdout, "observation %s outcome=%s rtt_ns=%v msg=%s\n", obs.ID, obs.Outcome, obs.RTTsNs, domain.CleanMessage(obs.Message))
 	return ExitOK
 }
 
@@ -390,7 +390,7 @@ func cmdHistory(args []string) int {
 		var o domain.Observation
 		_ = json.Unmarshal(raw, &o)
 		fmt.Fprintf(stdout, "%s %-8s sent=%d ok=%d %s\n",
-			o.StartedAt.UTC().Format(time.RFC3339), o.Outcome, o.Sent, o.OK, o.Message)
+			o.StartedAt.UTC().Format(time.RFC3339), o.Outcome, o.Sent, o.OK, domain.CleanMessage(o.Message)) // an old daemon stored it as it came
 	}
 	return ExitOK
 }

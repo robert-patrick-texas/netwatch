@@ -68,6 +68,7 @@ func (p *ICMPProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.
 		deadline = time.Now().Add(5 * time.Second)
 	}
 	_ = c.SetDeadline(deadline)
+	defer context.AfterFunc(ctx, func() { _ = c.SetDeadline(time.Now()) })()
 
 	echoID := os.Getpid() & 0xffff
 	seq := int(p.seq.Add(1) & 0xffff)

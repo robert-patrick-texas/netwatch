@@ -536,6 +536,7 @@ func TestSSHProbe(t *testing.T) {
 		{"banner mismatch", ok, map[string]string{"expect_banner": "dropbear"}, domain.OutcomeFail, "missing"},
 		{"not ssh", bannerServer(t, "220 smtp.example.com ESMTP\r\n"), nil, domain.OutcomeFail, "unexpected banner"},
 		{"closed early", bannerServer(t, ""), nil, domain.OutcomeFail, "banner read"},
+		{"no line end", bannerServer(t, strings.Repeat("A", 4<<20)), nil, domain.OutcomeFail, "no line end in the first 1024 bytes"},
 		{"refused", closedAddr(t), nil, domain.OutcomeFail, "refused"},
 	}
 	for _, c := range cases {
@@ -810,5 +811,40 @@ func TestICMPLoopback(t *testing.T) {
 	obs2, _ := p.Check(ctxTimeout(t, 2*time.Second), domain.MonitorSpec{Target: "127.0.0.1:80"})
 	if obs2.Outcome != domain.OutcomeOK {
 		t.Fatalf("second ping (host:port target): %+v", obs2)
+	}
+}
+
+// TestCancelEndsEachProbe checks a target that accepts and never answers. A stop
+// of the daemon must not wait for the timeout.
+func TestCancelEndsEachProbe(t *testing.T) {
+	for name, p := range map[string]Probe{"http": NewHTTPProbe(), "tls": NewTLSProbe(), "ssh": NewSSHProbe()} {
+		t.Run(name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			ended := make(chan domain.Observation, 1)
+			go func() {
+				obs, _ := p.Check(ctx, domain.MonitorSpec{Target: ln.Addr().String()})
+				ended <- obs
+			}()
+			c, err := ln.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			cancel()
+			select {
+			case obs := <-ended:
+				if obs.Outcome != domain.OutcomeTimeout {
+					t.Errorf("%+v", obs)
+				}
+			case <-time.After(10 * time.Second):
+				t.Error("the probe goes on after the cancel")
+			}
+		})
 	}
 }

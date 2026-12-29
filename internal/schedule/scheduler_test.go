@@ -433,6 +433,86 @@ func (c *configStore) ListMonitors(context.Context) ([]domain.Monitor, error) {
 	return c.monitors, c.err
 }
 
+func (c *configStore) GetEndpoint(ctx context.Context, id domain.EndpointID) (domain.Endpoint, error) {
+	if c.err != nil {
+		return domain.Endpoint{}, c.err
+	}
+	return c.Store.GetEndpoint(ctx, id)
+}
+
+// TestOutageKeepsTheTargetsReadLast stops the database before the first check of
+// a monitor, and between an edit and the next check.
+func TestOutageKeepsTheTargetsReadLast(t *testing.T) {
+	p := &fakeProbe{}
+	s, clk, st := newTestScheduler(t, 4, p)
+	cs := &configStore{Store: st, monitors: []domain.Monitor{addMonitor(t, st, "m1", nil)}}
+	s.Store = cs
+	sem := make(chan struct{}, s.Workers)
+	check := func(want string) {
+		t.Helper()
+		before := p.calls()
+		clk.Advance(10 * time.Second)
+		tickOnce(s, sem)
+		if n := p.calls() - before; n != 1 || p.lastSpec().Target != want {
+			t.Fatalf("%d checks, the last one of %q; want one of %s", n, p.lastSpec().Target, want)
+		}
+	}
+	tickOnce(s, sem)
+	cs.err = errors.New("db gone")
+	check("192.0.2.10:80")
+
+	cs.err = nil
+	if err := st.UpsertEndpoint(context.Background(), domain.Endpoint{ID: "e-m1", HostID: "h1", Target: "192.0.2.20:80"}); err != nil {
+		t.Fatal(err)
+	}
+	tickOnce(s, sem)
+	cs.err = errors.New("db gone")
+	check("192.0.2.20:80")
+}
+
+// TestWorkerDoesNotWaitForADownDatabase has a write that hangs. The result of
+// another monitor must be safe in the spool at once, and its worker must be free
+// as soon as the database counts as down.
+func TestWorkerDoesNotWaitForADownDatabase(t *testing.T) {
+	p := &fakeProbe{}
+	s, clk, st := newTestScheduler(t, 4, p)
+	addMonitor(t, st, "m1", nil)
+	sem := make(chan struct{}, s.Workers)
+	tickOnce(s, sem)
+	s.recording <- struct{}{} // the write that hangs
+	clk.Advance(10 * time.Second)
+	s.tick(context.Background(), sem)
+	for deadline := time.Now().Add(10 * time.Second); s.Spool.Pending() == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the result is only in memory while the database hangs")
+		}
+	}
+	replayed := make(chan int, 1)
+	go func() { replayed <- s.replayPass(context.Background()) }()
+	select {
+	case n := <-replayed:
+		if n != 0 {
+			t.Errorf("a replay took %d results that a worker has in hand", n)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a replay waits to record a result that a worker has in hand")
+	}
+
+	s.setStoreDown(true)
+	free := make(chan struct{})
+	go func() { s.wg.Wait(); close(free) }()
+	select {
+	case <-free:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the worker still waits, although the database is down")
+	}
+	<-s.recording
+	s.Replay(context.Background())
+	if obs, err := st.ListObservations(context.Background(), "m1", 10); err != nil || len(obs) != 1 || s.DatabaseDown() {
+		t.Fatalf("after the replay: %d results, %v, down %v", len(obs), err, s.DatabaseDown())
+	}
+}
+
 func TestTickForgetsDeletedMonitors(t *testing.T) {
 	s, _, st := newTestScheduler(t, 4, &fakeProbe{})
 	m1, m2 := addMonitor(t, st, "m1", nil), addMonitor(t, st, "m2", nil)
@@ -501,28 +581,53 @@ func TestTickLogsNoErrorAtShutdown(t *testing.T) {
 	}
 }
 
-// stopStore ends the run in the moment that a check reads its endpoint.
-type stopStore struct {
-	store.Store
-	stop context.CancelFunc
-}
+// TestStopEndsACheckAtOnce stops while a target does not answer. The result is
+// of no use, so the stop must not wait for it.
+func TestStopEndsACheckAtOnce(t *testing.T) {
+	p := &fakeProbe{block: make(chan struct{}), started: make(chan struct{}, 1)}
+	s, clk, st := newTestScheduler(t, 1, p)
+	addMonitor(t, st, "m1", nil)
+	sem := make(chan struct{}, 1)
+	s.tick(s.ctx, sem)
+	clk.Advance(10 * time.Second)
+	s.tick(s.ctx, sem)
+	<-p.started
+	stopped := make(chan struct{})
+	go func() { s.Stop(); close(stopped) }()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second): // the timeout of the check is 10 seconds
+		t.Fatal("the stop waits for the check")
+	}
+	if obs, err := st.ListObservations(context.Background(), "m1", 10); err != nil || len(obs) != 0 {
+		t.Fatalf("a stop is no result of the target: %+v %v", obs, err)
+	}
 
-func (s stopStore) GetEndpoint(ctx context.Context, id domain.EndpointID) (domain.Endpoint, error) {
-	s.stop()
-	return s.Store.GetEndpoint(ctx, id)
-}
-
-// TestShutdownBeforeACheckIsNoFault is the same for a check that has just begun.
-func TestShutdownBeforeACheckIsNoFault(t *testing.T) {
-	p := &fakeProbe{}
-	s, _, st := newTestScheduler(t, 1, p)
 	var log bytes.Buffer
 	s.Log = slog.New(slog.NewTextHandler(&log, nil))
-	m := addMonitor(t, st, "m1", nil)
-	ctx, cancel := context.WithCancel(context.Background())
-	s.Store = stopStore{st, cancel}
-	if err := s.runOne(ctx, m, domain.EffectiveValue{Interval: 10 * time.Second}); !errors.Is(err, errAborted) || log.Len() != 0 || p.calls() != 0 {
-		t.Fatalf("err = %v, checks = %d, want errAborted and no log line:\n%s", err, p.calls(), &log)
+	if _, err := s.RunOnce(context.Background(), "m1"); !errors.Is(err, errAborted) || log.Len() != 0 || p.calls() != 1 {
+		t.Fatalf("check after the stop: err = %v, checks = %d, want errAborted and no log line:\n%s", err, p.calls(), &log)
+	}
+}
+
+// TestCheckNowCountsWhenItsClientLeaves ends the request during the check. The
+// check took the slot of the monitor, so its result must be stored.
+func TestCheckNowCountsWhenItsClientLeaves(t *testing.T) {
+	p := &fakeProbe{block: make(chan struct{}), started: make(chan struct{}, 1)}
+	s, _, st := newTestScheduler(t, 4, p)
+	addMonitor(t, st, "m1", nil)
+	ctx, leave := context.WithCancel(context.Background())
+	answered := make(chan error, 1)
+	go func() { _, err := s.RunOnce(ctx, "m1"); answered <- err }()
+	<-p.started
+	leave()
+	if err := <-answered; !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want the end of the request", err)
+	}
+	close(p.block)
+	s.wg.Wait()
+	if obs, err := st.ListObservations(context.Background(), "m1", 10); err != nil || len(obs) != 1 || obs[0].Outcome != domain.OutcomeOK {
+		t.Fatalf("stored: %+v %v, want the result", obs, err)
 	}
 }
 
@@ -755,14 +860,13 @@ func TestSpreadShutdownMidProbeStoresNothing(t *testing.T) {
 	p := &fakeProbe{block: make(chan struct{}), started: make(chan struct{}, 4)}
 	s, _, st := newTestScheduler(t, 4, p)
 	addMonitor(t, st, "m1", func(m *domain.Monitor) { m.SpreadN = 3 })
-	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		_, err := s.RunOnce(ctx, "m1")
+		_, err := s.RunOnce(context.Background(), "m1")
 		done <- err
 	}()
 	<-p.started
-	cancel()
+	s.Stop()
 	if err := <-done; !errors.Is(err, errAborted) {
 		t.Fatalf("err = %v, want errAborted", err)
 	}
@@ -779,14 +883,13 @@ func TestSpreadShutdownKeepsPartialWindow(t *testing.T) {
 	p := &fakeProbe{started: make(chan struct{}, 4)}
 	s, _, st := newTestScheduler(t, 4, p)
 	addMonitor(t, st, "m1", func(m *domain.Monitor) { m.SpreadN = 3 })
-	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		_, err := s.RunOnce(ctx, "m1")
+		_, err := s.RunOnce(context.Background(), "m1")
 		done <- err
 	}()
 	<-p.started // first probe done; the window waits for the second
-	cancel()
+	s.Stop()
 	<-done
 	obs, err := st.ListObservations(context.Background(), "m1", 10)
 	if err != nil || len(obs) != 1 {

@@ -543,6 +543,17 @@ func (s *Spool) Holds(id domain.MonitorID) bool {
 	return s.perMonitor[id].count > 0
 }
 
+// OthersWait reports whether any other result of the monitor waits than this one.
+func (s *Spool) OthersWait(id domain.ObservationID, m domain.MonitorID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := s.perMonitor[m].count
+	if _, ok := s.waiting[id]; ok {
+		n--
+	}
+	return n > 0
+}
+
 // Newest reports whether no newer result of the same monitor waits behind this one.
 func (s *Spool) Newest(id domain.ObservationID) bool {
 	s.mu.Lock()

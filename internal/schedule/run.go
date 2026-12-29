@@ -3,7 +3,6 @@ package schedule
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"netwatch/internal/domain"
@@ -31,15 +30,11 @@ func checkTimeout(configured, interval time.Duration) time.Duration {
 
 // runOne executes a single or spread check and persists via spool→store with a
 // detached write context so shutdown cancel does not invent target timeouts mid-write.
-// It returns an error when the observation is not in the store.
-func (s *Scheduler) runOne(parent context.Context, m domain.Monitor, ev domain.EffectiveValue) error {
-	ep, err := s.endpoint(parent, m.EndpointID)
+// It returns an error when the observation is not in the store. Only a shutdown
+// ends parent.
+func (s *Scheduler) runOne(parent context.Context, m domain.Monitor, ep domain.Endpoint, ev domain.EffectiveValue) error {
 	if parent.Err() != nil {
 		return errAborted // before a check starts, a shutdown stops it with no result
-	}
-	if err != nil {
-		s.Log.Error("endpoint", "err", err, "monitor", m.ID)
-		return fmt.Errorf("monitor %s endpoint: %w", m.ID, err)
 	}
 	timeout := checkTimeout(time.Duration(m.TimeoutNs), ev.Interval)
 	spreadN := m.SpreadN
@@ -64,22 +59,11 @@ func (s *Scheduler) runOne(parent context.Context, m domain.Monitor, ev domain.E
 	s.Metrics.ProbeStarts.Add(1)
 	defer s.Metrics.ActiveWorkers.Add(-1)
 
-	// Probe deadline is independent of parent cancel for in-flight completion,
-	// but we still respect parent for not starting / spread spacing.
-	var probeCtx context.Context
-	var cancel context.CancelFunc
+	limit := timeout
 	if spreadN > 1 {
-		// Whole window budget: interval (capped). Parent cancel yields a partial window
-		// (never_attempted) rather than inventing target timeouts.
-		budget := ev.Interval
-		if budget > 15*time.Minute {
-			budget = 15 * time.Minute
-		}
-		probeCtx, cancel = context.WithTimeout(parent, budget)
-	} else {
-		// Single probe: detach cancel so SIGTERM mid-RTT does not become a false timeout.
-		probeCtx, cancel = context.WithTimeout(context.WithoutCancel(parent), timeout)
+		limit = min(ev.Interval, 15*time.Minute) // the whole window
 	}
+	probeCtx, cancel := context.WithTimeout(parent, limit)
 	defer cancel()
 
 	p, err := s.Probes.Get(spec.Type)
@@ -101,14 +85,9 @@ func (s *Scheduler) runOne(parent context.Context, m domain.Monitor, ev domain.E
 			MonitorID: m.ID, Outcome: domain.OutcomeError, Message: err.Error(), Sent: 1,
 		}
 	}
-	// Parent cancel during single probe: drop (do not blame the target).
-	// Spread partial windows with attempted probes are persisted.
-	if parent.Err() != nil && spreadN <= 1 {
-		s.Log.Info("probe aborted on shutdown", "monitor", m.ID)
-		return errAborted
-	}
-	// A spread window cut short before any probe finished has nothing to report.
-	if parent.Err() != nil && obs.Sent == 0 {
+	// A shutdown cut the check short: do not blame the target. Only a spread
+	// window has something to report, when at least one of its probes ended.
+	if parent.Err() != nil && (spreadN <= 1 || obs.Sent == 0) {
 		s.Log.Info("probe aborted on shutdown", "monitor", m.ID)
 		return errAborted
 	}

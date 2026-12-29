@@ -20,6 +20,7 @@
 
 - **Single** (default): one probe per interval.
 - **Spread**: N probes spaced across the window (e.g. 5 ICMP @ 12s in 60s). Window `[T, T+interval)`. Probe i starts at `T + i × interval/N`; its deadline is its start plus the check timeout, and never past the window end.
+- **A shutdown** ends a single check at once, and drops its result.
 - **Partial window on shutdown:** attempted probes are stored; the rest count as `never_attempted`. A probe that shutdown cuts short counts as never attempted, not as a timeout. A window that shutdown cuts short before any probe finished is not stored.
 - **Spread outcome:** all probes OK → `ok` (`degraded` if any probe reported degraded). Some lost → `degraded`. None OK → `timeout` if every probe timed out, else `fail`.
 - Fields: `sent`, `ok`, `timeouts`, `never_attempted`, `rtts_ns[]` (successful only). A failed or timed-out probe has no RTT.
@@ -41,9 +42,10 @@ Each monitor has a type, a target and optional string parameters.
 
 - **http:** names itself `netwatch/<version>` in `User-Agent`; the `header` parameter can set another name. Follows up to 5 redirects. On a redirect to another host or port, it drops `Authorization`, `Cookie` and the `header` parameter.
 - **tls:** `degraded` when the leaf certificate expires in fewer than `warn_days`; `fail` when it has expired. Only the leaf certificate's date is checked.
-- **ssh:** the first line from the server must start with `SSH-`. The probe does not log in.
+- **ssh:** the first line from the server must start with `SSH-`, and end within 1,024 bytes. The probe does not log in.
 - **icmp:** IPv4 echo only; an IPv6 target is an error. It needs the unprivileged ping socket (the daemon's group inside `net.ipv4.ping_group_range`) or `CAP_NET_RAW`. Without either, the check is a collector error, which does not change the monitor's state.
 - **IP family:** only `icmp` uses the monitor's `ip_family`. The other checks store it and take any address.
+- **The message** of a result is one line of 500 characters at most. Control characters are taken out: a target can send any text.
 - `timeout` means the deadline passed (connect, handshake, banner or answer); `fail` means the target answered wrongly or refused; `error` means the check could not run as configured.
 
 ## States

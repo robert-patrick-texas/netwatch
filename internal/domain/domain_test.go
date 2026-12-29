@@ -210,3 +210,24 @@ func TestSLATiersOrdered(t *testing.T) {
 		}
 	}
 }
+
+func TestCleanMessage(t *testing.T) {
+	for in, want := range map[string]string{
+		"SSH-2.0-OpenSSH_9.9":                    "SSH-2.0-OpenSSH_9.9",
+		"état ✓ 日本":                              "état ✓ 日本",
+		"a\tb\r\nc":                              "a b  c",
+		"x\x00y\xffz":                            "xy\uFFFDz",
+		"\x1b]0;title\x07\x1b[2Jall \u009b31mok": "]0;title[2Jall 31mok",
+		"\u202eevil":                             "evil",
+		strings.Repeat("é", 500):                 strings.Repeat("é", 500),
+		strings.Repeat("é", 501):                 strings.Repeat("é", 500) + "…",
+	} {
+		got := CleanMessage(in)
+		if got != want {
+			t.Errorf("CleanMessage(%.40q) = %.40q, want %.40q", in, got, want)
+		}
+		if again := CleanMessage(got); again != got {
+			t.Errorf("a second clean changes %.40q to %.40q", got, again)
+		}
+	}
+}
