@@ -65,7 +65,7 @@ func TestOutboxRetriesThenDeadLetters(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := monitor(t, svc, "web")
-	if err := svc.HandleStateChange(ctx, m, domain.StateHealthy, domain.StateDown, "boom"); err != nil {
+	if err := svc.HandleStateChange(ctx, svc.Store, m, domain.StateChange{Prev: domain.StateHealthy, Next: domain.StateDown, Message: "boom", At: t0}); err != nil {
 		t.Fatal(err)
 	}
 	if err := svc.DrainOutbox(ctx, reg()); err != nil {
@@ -115,7 +115,7 @@ func TestOutboxDeliversOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := monitor(t, svc, "web")
-	if err := svc.HandleStateChange(ctx, m, domain.StateHealthy, domain.StateDown, "boom"); err != nil {
+	if err := svc.HandleStateChange(ctx, svc.Store, m, domain.StateChange{Prev: domain.StateHealthy, Next: domain.StateDown, Message: "boom", At: t0}); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(due(t, st, t0)); n != 1 {
@@ -143,7 +143,7 @@ func TestOutboxBadChannel(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := monitor(t, svc, "web")
-	if err := svc.HandleStateChange(ctx, m, domain.StateHealthy, domain.StateDown, "x"); err != nil {
+	if err := svc.HandleStateChange(ctx, svc.Store, m, domain.StateChange{Prev: domain.StateHealthy, Next: domain.StateDown, Message: "x", At: t0}); err != nil {
 		t.Fatal(err)
 	}
 	if err := svc.DrainOutbox(ctx, reg()); err != nil {
@@ -165,63 +165,6 @@ func TestOutboxBadChannel(t *testing.T) {
 	items = due(t, st, t0.Add(10*time.Hour))
 	if len(items) != 1 || items[0].LastError != "channel missing/disabled" {
 		t.Fatalf("%+v", items)
-	}
-}
-
-func TestNoNotificationWhilePausedOrInMaintenance(t *testing.T) {
-	svc, st := setupSvc(t)
-	clk := clock.NewFake(t0)
-	svc.Clock = clk
-	ctx := context.Background()
-	if _, err := svc.UpsertNotifyChannel(ctx, domain.NotifyChannel{Name: "h", Type: "webhook", Enabled: true, Params: map[string]string{"url": "http://127.0.0.1:9/"}}); err != nil {
-		t.Fatal(err)
-	}
-	m := monitor(t, svc, "web")
-	paused := m
-	paused.Paused = true
-	until := t0.Add(time.Hour)
-	maint := m
-	maint.MaintenanceUntil = &until
-	expired := t0.Add(-time.Minute)
-	pastMaint := m
-	pastMaint.MaintenanceUntil = &expired
-
-	for name, mon := range map[string]domain.Monitor{"paused": paused, "maintenance": maint} {
-		if err := svc.HandleStateChange(ctx, mon, domain.StateHealthy, domain.StateDown, "x"); err != nil {
-			t.Fatal(err)
-		}
-		if n := len(due(t, st, t0.Add(time.Hour))); n != 0 {
-			t.Fatalf("%s: %d notifications", name, n)
-		}
-	}
-	if err := svc.HandleStateChange(ctx, m, domain.StateDown, domain.StateDown, "x"); err != nil {
-		t.Fatal(err)
-	}
-	if n := len(due(t, st, t0.Add(time.Hour))); n != 0 {
-		t.Fatalf("no state change, yet %d notifications", n)
-	}
-	if err := svc.HandleStateChange(ctx, pastMaint, domain.StateHealthy, domain.StateDown, "x"); err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.HandleStateChange(ctx, m, domain.StateDown, domain.StateDegraded, "x"); err != nil {
-		t.Fatal(err)
-	}
-	if n := len(due(t, st, t0.Add(time.Hour))); n != 1 {
-		t.Fatalf("expired maintenance: want 1 open notification, got %d", n)
-	}
-	if err := svc.HandleStateChange(ctx, m, domain.StateDegraded, domain.StateHealthy, "ok"); err != nil {
-		t.Fatal(err)
-	}
-	items := due(t, st, t0.Add(time.Hour))
-	if len(items) != 2 || !strings.Contains(items[0].Payload+items[1].Payload, `"event":"resolve"`) {
-		t.Fatalf("resolve not sent: %+v", items)
-	}
-	incs, err := svc.ListIncidents(ctx, m.ID, 10)
-	if err != nil || len(incs) != 1 || incs[0].ResolvedAt == nil {
-		t.Fatalf("incidents: %+v %v", incs, err)
-	}
-	if err := svc.HandleStateChange(ctx, m, domain.StateDown, domain.StateHealthy, "no open incident"); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -470,7 +413,7 @@ func TestEnqueueErrorReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := monitor(t, base, "web")
-	if err := svc.HandleStateChange(ctx, m, domain.StateHealthy, domain.StateDown, "x"); err == nil || !strings.Contains(err.Error(), "disk full") {
+	if err := svc.HandleStateChange(ctx, svc.Store, m, domain.StateChange{Prev: domain.StateHealthy, Next: domain.StateDown, Message: "x", At: t0}); err == nil || !strings.Contains(err.Error(), "disk full") {
 		t.Fatalf("a failed enqueue must be reported, got %v", err)
 	}
 }

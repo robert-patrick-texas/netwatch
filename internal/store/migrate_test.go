@@ -192,7 +192,7 @@ func TestSQLiteSettings(t *testing.T) {
 		c, err := s.DB().Conn(ctx)
 		must(t, err)
 		defer c.Close()
-		for pragma, want := range map[string]string{"busy_timeout": "5000", "journal_mode": "wal", "synchronous": "1"} {
+		for pragma, want := range map[string]string{"busy_timeout": "5000", "journal_mode": "wal", "synchronous": "2"} {
 			var got string
 			must(t, c.QueryRowContext(ctx, "PRAGMA "+pragma).Scan(&got))
 			if got != want {
@@ -202,15 +202,21 @@ func TestSQLiteSettings(t *testing.T) {
 	}
 }
 
-// The hourly purge finds the old observations through an index.
-func TestPurgeUsesAnIndex(t *testing.T) {
+// The hourly purge finds the old observations through an index. Each bad result
+// looks for the notices of its incident, and nothing ever deletes old notices.
+func TestLargeTablesAreReadThroughAnIndex(t *testing.T) {
 	s, err := store.OpenSQLite(filepath.Join(t.TempDir(), "t.db"))
 	must(t, err)
 	defer s.Close()
-	var id, parent, unused int
-	var plan string
-	must(t, s.DB().QueryRow(`EXPLAIN QUERY PLAN DELETE FROM observations WHERE finished_at < 'x'`).Scan(&id, &parent, &unused, &plan))
-	if !strings.Contains(plan, "idx_obs_finished") {
-		t.Errorf("plan = %q", plan)
+	for q, index := range map[string]string{
+		`DELETE FROM observations WHERE finished_at < 'x'`:  "idx_obs_finished",
+		`SELECT 1 FROM notify_outbox WHERE incident_id='x'`: "idx_outbox_incident",
+	} {
+		var id, parent, unused int
+		var plan string
+		must(t, s.DB().QueryRow(`EXPLAIN QUERY PLAN `+q).Scan(&id, &parent, &unused, &plan))
+		if !strings.Contains(plan, index) {
+			t.Errorf("plan = %q, want %s", plan, index)
+		}
 	}
 }

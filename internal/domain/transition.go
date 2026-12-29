@@ -8,6 +8,18 @@ const (
 	DefaultRecoverThreshold = 2
 )
 
+// StateChange is what one result did to the state of its monitor.
+type StateChange struct {
+	Prev, Next CheckState
+	Message    string
+	At         time.Time // when the check finished
+	// More means that newer results of the monitor wait to be stored.
+	More bool
+}
+
+// Bad reports whether a monitor in this state has an incident.
+func (s CheckState) Bad() bool { return s == StateDown || s == StateDegraded }
+
 // ApplyObservation updates alert state from a new observation.
 // Maintenance and pause are caller concerns (scheduling / notify).
 func ApplyObservation(s AlertState, obs Observation, failTh, recoverTh int) AlertState {

@@ -46,7 +46,7 @@ func (r *Registry) Get(t string) (Notifier, error) {
 
 // Payload is the shared JSON body for all channels.
 type Payload struct {
-	Event      string            `json:"event"` // open|resolve
+	Event      string            `json:"event"` // open|resolve|restart
 	IncidentID string            `json:"incident_id"`
 	MonitorID  string            `json:"monitor_id"`
 	Monitor    string            `json:"monitor_name"`
@@ -54,6 +54,10 @@ type Payload struct {
 	Message    string            `json:"message,omitempty"`
 	At         time.Time         `json:"at"`
 }
+
+// when is the time of the event, for the channels that send text. A notice can
+// be late: the result may have waited until the database was back.
+func (p Payload) when() string { return p.At.UTC().Format("2006-01-02 15:04:05 UTC") }
 
 func MarshalPayload(p Payload) []byte {
 	b, _ := json.Marshal(p)
@@ -121,7 +125,13 @@ func (n *NtfyNotifier) Send(ctx context.Context, params map[string]string, paylo
 	}
 	var p Payload
 	_ = json.Unmarshal(payload, &p)
-	body := fmt.Sprintf("%s %s: %s", p.Event, p.Monitor, p.State)
+	// Anyone can read a topic of a public server, and a message can name a
+	// target. That of a restart does not, and says what happened.
+	what := string(p.State)
+	if p.Event == "restart" {
+		what = p.Message
+	}
+	body := fmt.Sprintf("%s %s: %s\n%s", p.Event, p.Monitor, what, p.when())
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(base, "/")+"/"+url.PathEscape(topic), strings.NewReader(body))
 	if err != nil {
 		return err
@@ -173,9 +183,9 @@ func (s *SMTPNotifier) Send(ctx context.Context, params map[string]string, paylo
 		}, s)
 	}
 	msg := []byte(fmt.Sprintf("From: %s\r\nTo: %s\r\nDate: %s\r\nSubject: netwatch %s %s\r\n"+
-		"MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n%s %s %s\r\n%s\r\n",
+		"MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n%s %s %s\r\n%s\r\n%s\r\n",
 		safe(from), safe(to), time.Now().Format(time.RFC1123Z), safe(p.Event), safe(p.Monitor),
-		safe(p.Event), safe(p.Monitor), safe(string(p.State)), safe(p.Message)))
+		safe(p.Event), safe(p.Monitor), safe(string(p.State)), safe(p.Message), p.when()))
 	addr := host
 	if !strings.Contains(addr, ":") {
 		addr += ":25"
@@ -257,7 +267,7 @@ func (s *SlackNotifier) Type() string { return "slack" }
 func (s *SlackNotifier) Send(ctx context.Context, params map[string]string, payload []byte) error {
 	var p Payload
 	_ = json.Unmarshal(payload, &p)
-	body, _ := json.Marshal(map[string]string{"text": fmt.Sprintf("*%s* `%s` %s — %s", p.Event, p.Monitor, p.State, p.Message)})
+	body, _ := json.Marshal(map[string]string{"text": fmt.Sprintf("*%s* `%s` %s — %s\n%s", p.Event, p.Monitor, p.State, p.Message, p.when())})
 	return s.WebhookNotifier.Send(ctx, params, body)
 }
 
@@ -269,7 +279,7 @@ func (d *DiscordNotifier) Type() string { return "discord" }
 func (d *DiscordNotifier) Send(ctx context.Context, params map[string]string, payload []byte) error {
 	var p Payload
 	_ = json.Unmarshal(payload, &p)
-	body, _ := json.Marshal(map[string]string{"content": fmt.Sprintf("**%s** `%s` %s — %s", p.Event, p.Monitor, p.State, p.Message)})
+	body, _ := json.Marshal(map[string]string{"content": fmt.Sprintf("**%s** `%s` %s — %s\n%s", p.Event, p.Monitor, p.State, p.Message, p.when())})
 	return d.WebhookNotifier.Send(ctx, params, body)
 }
 
@@ -292,7 +302,7 @@ func (t *TelegramNotifier) Send(ctx context.Context, params map[string]string, p
 	}
 	var p Payload
 	_ = json.Unmarshal(payload, &p)
-	text := fmt.Sprintf("%s %s %s\n%s", p.Event, p.Monitor, p.State, p.Message)
+	text := fmt.Sprintf("%s %s %s\n%s\n%s", p.Event, p.Monitor, p.State, p.Message, p.when())
 	base := t.BaseURL
 	if base == "" {
 		base = "https://api.telegram.org"

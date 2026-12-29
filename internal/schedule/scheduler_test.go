@@ -447,7 +447,9 @@ func TestTickForgetsDeletedMonitors(t *testing.T) {
 	}
 }
 
-func TestTickReadErrorIsLoggedOnce(t *testing.T) {
+// TestChecksGoOnWhileTheDatabaseCannotBeRead also checks that the log says it
+// once, not at every tick.
+func TestChecksGoOnWhileTheDatabaseCannotBeRead(t *testing.T) {
 	p := &fakeProbe{}
 	s, clk, st := newTestScheduler(t, 4, p)
 	var log bytes.Buffer
@@ -458,17 +460,21 @@ func TestTickReadErrorIsLoggedOnce(t *testing.T) {
 	tickOnce(s, sem)
 	cs.err = errors.New("db gone")
 	for range 3 {
+		clk.Advance(10 * time.Second)
 		tickOnce(s, sem)
+	}
+	if p.calls() != 3 {
+		t.Fatalf("checks while the database is gone = %d, want 3", p.calls())
 	}
 	cs.err = nil
 	clk.Advance(10 * time.Second)
 	tickOnce(s, sem)
 	tickOnce(s, sem)
-	if strings.Count(log.String(), "db gone") != 1 || strings.Count(log.String(), "checks start again") != 1 {
+	if strings.Count(log.String(), "db gone") != 1 || strings.Count(log.String(), "can be read again") != 1 {
 		t.Fatalf("want one line for the error and one for its end:\n%s", &log)
 	}
-	if p.calls() != 1 {
-		t.Fatalf("checks after the error = %d, want 1", p.calls())
+	if p.calls() != 4 {
+		t.Fatalf("checks after the error = %d, want 4", p.calls())
 	}
 }
 
@@ -683,8 +689,9 @@ func TestStateChangeCallback(t *testing.T) {
 	addMonitor(t, st, "m1", func(m *domain.Monitor) { m.FailThreshold = 3; m.RecoverThreshold = 2 })
 	type change struct{ prev, next domain.CheckState }
 	var got []change
-	s.OnStateChange = func(_ context.Context, _ domain.Monitor, prev, next domain.CheckState, _ string) {
-		got = append(got, change{prev, next})
+	s.OnStateChange = func(_ context.Context, _ store.Store, _ domain.Monitor, c domain.StateChange) error {
+		got = append(got, change{c.Prev, c.Next})
+		return nil
 	}
 	ctx := context.Background()
 	for i := 0; i < 3; i++ {
@@ -707,55 +714,6 @@ func TestStateChangeCallback(t *testing.T) {
 	as, err := st.GetAlertState(ctx, "m1")
 	if err != nil || as.State != domain.StateHealthy {
 		t.Fatalf("alert state = %+v err=%v", as, err)
-	}
-}
-
-// alertStateErrStore fails alert state reads or writes; the rest goes to the real store.
-type alertStateErrStore struct {
-	store.Store
-	getErr, putErr error
-}
-
-func (a alertStateErrStore) GetAlertState(ctx context.Context, id domain.MonitorID) (domain.AlertState, error) {
-	if a.getErr != nil {
-		return domain.AlertState{}, a.getErr
-	}
-	return a.Store.GetAlertState(ctx, id)
-}
-
-func (a alertStateErrStore) PutAlertState(ctx context.Context, s domain.AlertState) error {
-	if a.putErr != nil {
-		return a.putErr
-	}
-	return a.Store.PutAlertState(ctx, s)
-}
-
-func TestAlertStateReadErrorIsNotAFalseRecovery(t *testing.T) {
-	p := &fakeProbe{}
-	s, _, st := newTestScheduler(t, 4, p)
-	addMonitor(t, st, "m1", nil)
-	ctx := context.Background()
-	down := domain.AlertState{MonitorID: "m1", State: domain.StateDown, ConsecutiveFail: 5, LastAt: t0}
-	if err := st.PutAlertState(ctx, down); err != nil {
-		t.Fatal(err)
-	}
-	s.Store = alertStateErrStore{Store: st, getErr: errors.New("db busy")}
-	called := false
-	s.OnStateChange = func(context.Context, domain.Monitor, domain.CheckState, domain.CheckState, string) { called = true }
-	if _, err := s.RunOnce(ctx, "m1"); err != nil {
-		t.Fatal(err)
-	}
-	if called {
-		t.Fatal("one OK after a failed state read reported a state change")
-	}
-	got, err := st.GetAlertState(ctx, "m1")
-	if err != nil || got.State != domain.StateDown {
-		t.Fatalf("stored state = %+v err=%v, want down", got, err)
-	}
-	// A failed write is logged; the check still returns its observation.
-	s.Store = alertStateErrStore{Store: st, putErr: errors.New("disk full")}
-	if obs, err := s.RunOnce(ctx, "m1"); err != nil || obs.Outcome != domain.OutcomeOK {
-		t.Fatalf("obs=%+v err=%v", obs, err)
 	}
 }
 

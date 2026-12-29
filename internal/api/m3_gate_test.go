@@ -39,9 +39,7 @@ func setupAPI(t *testing.T) (*api.Server, *app.Service, *store.SQLite) {
 	reg := probe.NewRegistry(probe.NewHTTPProbe())
 	sched := schedule.New(st, sp, reg, clock.NewReal(), 4, nil)
 	svc := &app.Service{Store: st, Spool: sp, Scheduler: sched, RequireAuth: true}
-	sched.OnStateChange = func(ctx context.Context, m domain.Monitor, prev, next domain.CheckState, msg string) {
-		_ = svc.HandleStateChange(ctx, m, prev, next, msg)
-	}
+	sched.OnStateChange = svc.HandleStateChange
 	_, _ = svc.EnsureRoot(context.Background())
 	return api.New(svc), svc, st
 }
@@ -105,7 +103,7 @@ func TestMaintenanceSuppressesIncidents(t *testing.T) {
 		t.Fatal(err)
 	}
 	m2, _ := st.GetMonitor(ctx, m.ID)
-	if err := svc.HandleStateChange(ctx, m2, domain.StateHealthy, domain.StateDown, "fail"); err != nil {
+	if err := svc.HandleStateChange(ctx, svc.Store, m2, domain.StateChange{Prev: domain.StateHealthy, Next: domain.StateDown, Message: "fail", At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	open, err := st.ListOpenIncidents(ctx)
@@ -124,7 +122,7 @@ func TestMaintenanceAllowsResolve(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.HandleStateChange(ctx, m, domain.StateHealthy, domain.StateDown, "fail"); err != nil {
+	if err := svc.HandleStateChange(ctx, svc.Store, m, domain.StateChange{Prev: domain.StateHealthy, Next: domain.StateDown, Message: "fail", At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	open, err := st.ListOpenIncidents(ctx)
@@ -136,7 +134,7 @@ func TestMaintenanceAllowsResolve(t *testing.T) {
 		t.Fatal(err)
 	}
 	m2, _ := st.GetMonitor(ctx, m.ID)
-	if err := svc.HandleStateChange(ctx, m2, domain.StateDown, domain.StateHealthy, "ok"); err != nil {
+	if err := svc.HandleStateChange(ctx, svc.Store, m2, domain.StateChange{Prev: domain.StateDown, Next: domain.StateHealthy, Message: "ok", At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	open, err = st.ListOpenIncidents(ctx)

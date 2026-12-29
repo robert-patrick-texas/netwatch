@@ -23,11 +23,9 @@ import (
 	"netwatch/internal/auth"
 	"netwatch/internal/buildinfo"
 	"netwatch/internal/clock"
-	"netwatch/internal/domain"
 	"netwatch/internal/notify"
 	"netwatch/internal/probe"
 	"netwatch/internal/proxytrust"
-	"netwatch/internal/rollup"
 	"netwatch/internal/schedule"
 	"netwatch/internal/spool"
 	"netwatch/internal/store"
@@ -156,29 +154,11 @@ func run(parent context.Context, args []string, errOut io.Writer) int {
 		log.Error("spool", "err", err)
 		return 1
 	}
-	defer sp.Close()
-	if n := sp.Truncated(); n > 0 {
-		log.Warn("spool: cut a torn or bad tail at start", "bytes", n)
-	}
-
-	replayPending := func() {
-		pending, err := sp.Replay(context.Background())
-		if err != nil {
-			log.Warn("spool replay", "err", err)
-			return
+	defer func() {
+		if err := sp.Close(); err != nil {
+			log.Warn("spool close", "err", err)
 		}
-		for _, obs := range pending {
-			if err := applyReplayed(context.Background(), st, obs); err != nil {
-				log.Warn("replay apply", "err", err, "id", obs.ID)
-				continue
-			}
-			_ = sp.Commit(context.Background(), obs.ID)
-		}
-		if len(pending) > 0 {
-			log.Info("replayed observations", "count", len(pending))
-		}
-	}
-	replayPending()
+	}()
 
 	reg := probe.NewRegistry(
 		probe.NewHTTPProbe(), probe.NewICMPProbe(), probe.NewTCPProbe(),
@@ -186,9 +166,7 @@ func run(parent context.Context, args []string, errOut io.Writer) int {
 	)
 	sched := schedule.New(st, sp, reg, clock.NewReal(), o.workers, log)
 	svc := &app.Service{Store: st, Spool: sp, Scheduler: sched, RequireAuth: o.requireAuth}
-	sched.OnStateChange = func(ctx context.Context, m domain.Monitor, prev, next domain.CheckState, msg string) {
-		_ = svc.HandleStateChange(ctx, m, prev, next, msg)
-	}
+	sched.OnStateChange = svc.HandleStateChange
 
 	notifyReg := notify.NewRegistry(
 		notify.NewWebhook(), notify.NewNtfy(), notify.NewSMTP(),
@@ -264,17 +242,13 @@ func run(parent context.Context, args []string, errOut io.Writer) int {
 		log.Error("unix socket", "err", err)
 		return 1
 	}
-	uln, err := net.Listen("unix", sock)
+	uln, err := listenUnix(sock)
 	if err != nil {
 		log.Error("unix listen", "err", err)
 		return 1
 	}
 	defer uln.Close()
 	defer os.Remove(sock)
-	if err := os.Chmod(sock, 0o660); err != nil {
-		log.Error("unix socket mode", "err", err)
-		return 1
-	}
 	unixSrv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: readHeaderTimeout,
@@ -290,6 +264,15 @@ func run(parent context.Context, args []string, errOut io.Writer) int {
 	// return above leaves nothing running.
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
+	if last, unclean := sp.Unclean(); unclean || sp.Truncated() > 0 {
+		log.Warn("the last run did not stop cleanly", "last_write", last, "bytes_cut", sp.Truncated())
+		if err := svc.ReportUncleanStop(ctx, last, sp.Truncated()); err != nil {
+			log.Warn("unclean stop not reported", "err", err)
+		}
+	}
+	if err := sp.MarkRunning(); err != nil {
+		log.Warn("the next start cannot tell if this run stops cleanly", "err", err)
+	}
 	sched.Start(ctx)
 	loopDone := make(chan struct{})
 	go func() {
@@ -311,7 +294,6 @@ func run(parent context.Context, args []string, errOut io.Writer) int {
 				if err := svc.DrainOutbox(context.Background(), notifyReg); err != nil {
 					log.Warn("notify drain", "err", err)
 				}
-				replayPending()
 			case <-hour.C:
 				if err := svc.RunRetention(context.Background()); err != nil {
 					log.Warn("retention", "err", err)
@@ -346,8 +328,8 @@ func run(parent context.Context, args []string, errOut io.Writer) int {
 			code = 1
 		}
 	}
-	// Stop in order: listeners, then the scheduler and the loop, then flush
-	// the spool. The deferred closes of the spool and store run last.
+	// Stop in order: listeners, then the scheduler and the loop. The deferred
+	// closes of the spool, which syncs it, and of the store run last.
 	shutdownCtx, c := context.WithTimeout(context.Background(), 5*time.Second)
 	defer c()
 	apiSrv.EndStreams() // Shutdown waits for open requests, and a stream has no end of its own
@@ -356,9 +338,6 @@ func run(parent context.Context, args []string, errOut io.Writer) int {
 	cancel()
 	<-loopDone
 	sched.Stop()
-	if err := sp.Sync(); err != nil {
-		log.Warn("spool sync", "err", err)
-	}
 	return code
 }
 
@@ -383,6 +362,31 @@ func clearStaleSocket(path string) error {
 	return os.Remove(path)
 }
 
+// listenUnix opens a socket that has mode 0660 from its first moment at path.
+// It makes the socket in a directory that only this user can enter, and moves it.
+func listenUnix(path string) (net.Listener, error) {
+	// The names are short: Linux takes 107 bytes for the path of a socket, and
+	// this one must fit wherever netwatch.sock does.
+	dir, err := os.MkdirTemp(filepath.Dir(path), ".")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(dir) // empty by then: the socket has moved, or is gone
+	tmp := filepath.Join(dir, "s")
+	ln, err := net.Listen("unix", tmp)
+	if err != nil {
+		return nil, err
+	}
+	if err = os.Chmod(tmp, 0o660); err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		_ = ln.Close()
+		return nil, err
+	}
+	return ln, nil
+}
+
 func defaultDataDir() string {
 	if d := os.Getenv("NETWATCH_DATA"); d != "" {
 		return d
@@ -392,13 +396,4 @@ func defaultDataDir() string {
 		return filepath.Join(os.TempDir(), "netwatch-data")
 	}
 	return filepath.Join(home, ".local", "share", "netwatch")
-}
-
-// applyReplayed stores an observation replayed from the spool, and adds it to
-// its 1m bucket in the same step, so a replay counts once in the buckets. The
-// alert state is not replayed.
-func applyReplayed(ctx context.Context, st store.Store, obs domain.Observation) error {
-	start, end := rollup.Align1m(obs.FinishedAt)
-	_, err := st.ApplyObservationRollup(ctx, obs, rollup.FromObservation(obs.MonitorID, start, end, obs))
-	return err
 }

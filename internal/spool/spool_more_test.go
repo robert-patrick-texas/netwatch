@@ -35,15 +35,13 @@ func accept(t *testing.T, s *Spool, id string) {
 func commit(t *testing.T, s *Spool, ids ...string) {
 	t.Helper()
 	for _, id := range ids {
-		if err := s.Commit(bg, domain.ObservationID(id)); err != nil {
-			t.Fatal(err)
-		}
+		s.Commit(domain.ObservationID(id))
 	}
 }
 
 func replayIDs(t *testing.T, s *Spool) []string {
 	t.Helper()
-	list, err := s.Replay(bg)
+	list, err := s.replay()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,6 +223,9 @@ func TestFailedWriteLeavesNoSeqGap(t *testing.T) {
 	s.f = good
 	s.mu.Unlock()
 	accept(t, s, "a")
+	if s.Degraded() {
+		t.Error("degraded stays set after a write that worked")
+	}
 	commit(t, s, "a")
 	if s.Checkpoint().Seq != 1 {
 		t.Fatalf("checkpoint = %+v, want seq 1: a failed write must not use a seq", s.Checkpoint())
@@ -333,8 +334,8 @@ func TestFullThenReclaimResumes(t *testing.T) {
 	if s.Full() || s.GapExposed() {
 		t.Errorf("after reclaim: full = %v, gap = %v", s.Full(), s.GapExposed())
 	}
-	if !s.Degraded() {
-		t.Error("degraded cleared: it stays set until restart")
+	if s.Degraded() {
+		t.Error("degraded stays set after the spool has room again")
 	}
 	accept(t, s, "z")
 }

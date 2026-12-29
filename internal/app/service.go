@@ -22,8 +22,6 @@ type Service struct {
 	Spool       *spool.Spool
 	Scheduler   *schedule.Scheduler
 	RequireAuth bool // force Bearer tokens even on loopback HTTP
-	// OnStateChange is invoked after alert state updates (incidents/notify). Optional.
-	OnStateChange func(ctx context.Context, m domain.Monitor, prev, next domain.CheckState, msg string)
 	// Clock drives incidents and the notification outbox. Nil means the real clock.
 	Clock clock.Clock
 }
@@ -416,8 +414,11 @@ func (s *Service) Health(ctx context.Context) map[string]any {
 	}
 	if s.Spool != nil {
 		out["spool_size"] = s.Spool.Size()
+		out["spool_waiting"] = s.Spool.Pending()
 		cp := s.Spool.Checkpoint()
 		out["spool_checkpoint_seq"] = cp.Seq
+		out["spool_rejected"] = cp.Rejected
+		_, out["unclean_start"] = s.Spool.Unclean()
 	}
 	if s.Scheduler != nil {
 		out["active_workers"] = s.Scheduler.Metrics.ActiveWorkers.Load()

@@ -8,7 +8,6 @@ import (
 
 	"netwatch/internal/domain"
 	"netwatch/internal/probe"
-	"netwatch/internal/rollup"
 )
 
 // errAborted means shutdown stopped a check before it had a result to store.
@@ -32,9 +31,9 @@ func checkTimeout(configured, interval time.Duration) time.Duration {
 
 // runOne executes a single or spread check and persists via spool→store with a
 // detached write context so shutdown cancel does not invent target timeouts mid-write.
-// It returns an error when no observation was stored.
+// It returns an error when the observation is not in the store.
 func (s *Scheduler) runOne(parent context.Context, m domain.Monitor, ev domain.EffectiveValue) error {
-	ep, err := s.Store.GetEndpoint(parent, m.EndpointID)
+	ep, err := s.endpoint(parent, m.EndpointID)
 	if err != nil {
 		s.Log.Error("endpoint", "err", err, "monitor", m.ID)
 		return fmt.Errorf("monitor %s endpoint: %w", m.ID, err)
@@ -87,7 +86,7 @@ func (s *Scheduler) runOne(parent context.Context, m domain.Monitor, ev domain.E
 
 	p, err := s.Probes.Get(spec.Type)
 	if err != nil {
-		return s.persist(parent, m, domain.Observation{
+		return s.persist(parent, domain.Observation{
 			MonitorID: m.ID, Outcome: domain.OutcomeError, Message: err.Error(), Sent: 1,
 			ScheduledAt: scheduled, StartedAt: scheduled, FinishedAt: s.Clock.Now(),
 		})
@@ -123,65 +122,5 @@ func (s *Scheduler) runOne(parent context.Context, m domain.Monitor, ev domain.E
 	if obs.FinishedAt.IsZero() {
 		obs.FinishedAt = s.Clock.Now()
 	}
-	return s.persist(parent, m, obs)
-}
-
-// persist stores obs through the spool and the store. It returns an error when
-// the observation did not reach the store.
-func (s *Scheduler) persist(parent context.Context, m domain.Monitor, obs domain.Observation) error {
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(parent), 15*time.Second)
-	defer cancel()
-
-	if obs.ID == "" {
-		obs.ID = domain.ObservationID(domain.NewID())
-	}
-	id, err := s.Spool.Accept(writeCtx, obs)
-	if err != nil {
-		s.Log.Error("spool accept", "err", err)
-		return fmt.Errorf("spool accept: %w", err)
-	}
-	obs.ID = id
-	if err := s.apply(writeCtx, m, obs); err != nil {
-		s.Log.Error("store apply", "err", err)
-		return fmt.Errorf("store apply: %w", err)
-	}
-	if !obs.CollectorSelf {
-		prev, err := s.Store.GetAlertState(writeCtx, m.ID)
-		if err != nil {
-			// Without the stored counters the thresholds would restart from zero
-			// and could report a false recovery. Leave the state as it is.
-			s.Log.Error("alert state read", "err", err, "monitor", m.ID)
-		} else {
-			s.advanceState(writeCtx, m, prev, obs)
-		}
-	}
-	if err := s.Spool.Commit(writeCtx, id); err != nil {
-		s.Log.Error("spool commit", "err", err)
-	}
-	return nil
-}
-
-// apply stores obs and adds it to its 1m bucket in one transaction, so a
-// replay of a stored observation counts once.
-func (s *Scheduler) apply(ctx context.Context, m domain.Monitor, obs domain.Observation) error {
-	start, end := rollup.Align1m(obs.FinishedAt)
-	b := rollup.FromObservation(m.ID, start, end, obs)
-	_, err := s.Store.ApplyObservationRollup(ctx, obs, b)
-	return err
-}
-
-// advanceState applies obs to the alert state and reports a change of state.
-func (s *Scheduler) advanceState(writeCtx context.Context, m domain.Monitor, prev domain.AlertState, obs domain.Observation) {
-	st := domain.ApplyObservation(prev, obs, m.FailThreshold, m.RecoverThreshold)
-	if err := s.Store.PutAlertState(writeCtx, st); err != nil {
-		s.Log.Error("alert state write", "err", err, "monitor", m.ID)
-	}
-	// Notify and incidents are suppressed under maintenance or pause in HandleStateChange.
-	if s.OnStateChange != nil && prev.State != st.State {
-		// Refresh monitor in case MaintenanceUntil/Paused changed mid-flight.
-		if latest, err := s.Store.GetMonitor(writeCtx, m.ID); err == nil {
-			m = latest
-		}
-		s.OnStateChange(writeCtx, m, prev.State, st.State, obs.Message)
-	}
+	return s.persist(parent, obs)
 }

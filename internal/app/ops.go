@@ -2,12 +2,14 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"netwatch/internal/auth"
+	"netwatch/internal/buildinfo"
 	"netwatch/internal/config"
 	"netwatch/internal/domain"
 	"netwatch/internal/notify"
@@ -38,70 +40,97 @@ func (s *Service) RevokeToken(ctx context.Context, id string) error {
 	return s.Store.RevokeToken(ctx, id)
 }
 
-// HandleStateChange opens/resolves incidents and enqueues notifications.
-// Paused monitors and active maintenance windows suppress open/notify
-// (measurements may still run under maintenance; alerts stay silent).
-func (s *Service) HandleStateChange(ctx context.Context, m domain.Monitor, prev, next domain.CheckState, msg string) error {
-	now := s.now()
-	if next == domain.StateDown || next == domain.StateDegraded {
-		// Pause/maintenance suppress new opens only; recoveries still resolve.
-		if m.Paused {
-			return nil
-		}
-		if m.MaintenanceUntil != nil && m.MaintenanceUntil.After(now) {
-			return nil
-		}
-		if prev == next {
-			return nil
-		}
-		if existing, err := s.Store.FindOpenIncident(ctx, m.ID); err == nil && existing.ID != "" {
-			return nil
-		}
-		inc := domain.Incident{
-			ID: string(domain.NewID()), MonitorID: m.ID, OpenedAt: now,
-			State: next, Message: msg, DedupKey: string(m.ID) + ":" + string(next),
-		}
-		if err := s.Store.OpenIncident(ctx, inc); err != nil {
+// HandleStateChange opens or resolves the incident of a monitor, and queues the
+// notices. st is the transaction that also stores the result, so neither can be
+// lost or doubled. The times are those of the result, which can be old: it may
+// have waited in the spool.
+//
+// It runs at each change of state, and for each result that keeps a monitor down
+// or degraded. So a monitor that went down in a pause or a maintenance window,
+// and is still down after it, gets its incident then.
+func (s *Service) HandleStateChange(ctx context.Context, st store.Store, m domain.Monitor, c domain.StateChange) error {
+	inc, err := st.FindOpenIncident(ctx, m.ID)
+	open := err == nil
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	event := "open"
+	switch {
+	case c.Next.Bad():
+		// Pause and maintenance keep the monitor silent; a recovery still counts below.
+		silent, err := st.ListExclusions(ctx, m.ID, c.At, c.At.Add(time.Microsecond))
+		if err != nil || len(silent) > 0 {
 			return err
 		}
-		return s.enqueueNotify(ctx, "open", inc, m)
-	}
-	if (prev == domain.StateDown || prev == domain.StateDegraded) && (next == domain.StateHealthy) {
-		existing, err := s.Store.FindOpenIncident(ctx, m.ID)
-		if err != nil {
-			return nil
+		if !open {
+			inc = domain.Incident{
+				ID: string(domain.NewID()), MonitorID: m.ID, OpenedAt: c.At,
+				State: c.Next, Message: c.Message, DedupKey: string(m.ID) + ":" + string(c.Next),
+			}
+			if err := st.OpenIncident(ctx, inc); err != nil {
+				return err
+			}
 		}
-		_ = s.Store.ResolveIncident(ctx, existing.ID, now)
-		existing.ResolvedAt = &now
-		return s.enqueueNotify(ctx, "resolve", existing, m)
+	case open && c.Prev.Bad() && c.Next == domain.StateHealthy:
+		event = "resolve"
+		if err := st.ResolveIncident(ctx, inc.ID, c.At); err != nil {
+			return err
+		}
+	default:
+		return nil
 	}
-	return nil
+	// Who was told of the incident hears of its end, and nobody else. An incident
+	// that newer results may end is told of only with the last of them.
+	told, err := st.HasNotice(ctx, inc.ID)
+	if err != nil || told != (event == "resolve") || (event == "open" && c.More) {
+		return err
+	}
+	at := inc.OpenedAt
+	if event == "resolve" {
+		at = c.At
+	}
+	return s.enqueueNotify(ctx, st, inc.ID+"-"+event, notify.Payload{
+		Event: event, IncidentID: inc.ID, MonitorID: string(m.ID),
+		Monitor: m.Name, State: inc.State, Message: inc.Message, At: at,
+	})
 }
 
-func (s *Service) enqueueNotify(ctx context.Context, event string, inc domain.Incident, m domain.Monitor) error {
-	channels, err := s.Store.ListNotifyChannels(ctx)
+// ReportUncleanStop queues a notice that the daemon before this one ended
+// without a clean stop, at most one an hour: a daemon that fails at each start
+// would else send one every few seconds. lastWrite is its last sign of life.
+func (s *Service) ReportUncleanStop(ctx context.Context, lastWrite time.Time, bytesCut int64) error {
+	now := s.now()
+	msg := fmt.Sprintf("The daemon did not stop cleanly. It wrote its last result at %s and started again at %s.",
+		lastWrite.UTC().Format(time.RFC3339), now.Format(time.RFC3339))
+	if bytesCut > 0 {
+		msg += fmt.Sprintf(" %d bytes of results at the end of the spool were bad and are lost.", bytesCut)
+	}
+	return s.enqueueNotify(ctx, s.Store, now.Format("restart-2006-01-02T15"), notify.Payload{
+		Event: "restart", Monitor: buildinfo.Name, State: domain.StateUnknown, Message: msg, At: now,
+	})
+}
+
+// enqueueNotify queues p for each enabled channel. key names the event: a
+// channel gets one notice for a key, however often this runs.
+func (s *Service) enqueueNotify(ctx context.Context, st store.Store, key string, p notify.Payload) error {
+	channels, err := st.ListNotifyChannels(ctx)
 	if err != nil {
 		return err
 	}
-	payload := notify.MarshalPayload(notify.Payload{
-		Event: event, IncidentID: inc.ID, MonitorID: string(m.ID),
-		Monitor: m.Name, State: inc.State, Message: inc.Message, At: s.now(),
-	})
+	payload := string(notify.MarshalPayload(p))
 	now := s.now()
-	var errs []error
 	for _, ch := range channels {
 		if !ch.Enabled {
 			continue
 		}
-		item := domain.NotifyOutboxItem{
-			ID: string(domain.NewID()), ChannelID: ch.ID, IncidentID: inc.ID,
-			Payload: string(payload), Attempts: 0, NextAttempt: now, CreatedAt: now,
-		}
-		if err := s.Store.EnqueueOutbox(ctx, item); err != nil {
-			errs = append(errs, fmt.Errorf("enqueue for channel %s: %w", ch.ID, err))
+		if err := st.EnqueueOutbox(ctx, domain.NotifyOutboxItem{
+			ID: key + "-" + ch.ID, ChannelID: ch.ID, IncidentID: p.IncidentID,
+			Payload: payload, NextAttempt: now, CreatedAt: now,
+		}); err != nil {
+			return fmt.Errorf("enqueue for channel %s: %w", ch.ID, err)
 		}
 	}
-	return errors.Join(errs...)
+	return nil
 }
 
 // redacted is the value RedactSecrets puts in place of a secret.
@@ -121,6 +150,12 @@ func (s *Service) DrainOutbox(ctx context.Context, reg *notify.Registry) error {
 		return err
 	}
 	for _, item := range items {
+		backoff := time.Duration(1<<min(item.Attempts, 6)) * time.Minute
+		// Move the next attempt before the send. While the database can be read
+		// and not written, the notice would else go out again at each drain.
+		if err := s.Store.MarkOutboxRetry(ctx, item.ID, item.Attempts, now.Add(backoff), item.LastError); err != nil {
+			return err
+		}
 		fail := func(msg string, backoff time.Duration) {
 			next := item.Attempts + 1
 			if next >= MaxOutboxAttempts {
@@ -140,7 +175,6 @@ func (s *Service) DrainOutbox(ctx context.Context, reg *notify.Registry) error {
 			continue
 		}
 		if err := n.Send(ctx, ch.Params, []byte(item.Payload)); err != nil {
-			backoff := time.Duration(1<<min(item.Attempts, 6)) * time.Minute
 			fail(err.Error(), backoff)
 			continue
 		}

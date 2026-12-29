@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS notify_outbox (
   dead_lettered_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_outbox_due ON notify_outbox(delivered_at, next_attempt);
+CREATE INDEX IF NOT EXISTS idx_outbox_incident ON notify_outbox(incident_id);
 CREATE TABLE IF NOT EXISTS status_pages (
   id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, title TEXT NOT NULL, public BOOLEAN,
   branding TEXT, incident_note TEXT, monitor_ids TEXT, created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ

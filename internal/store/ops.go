@@ -111,9 +111,16 @@ func (s *sqlStore) GetNotifyChannel(ctx context.Context, id string) (domain.Noti
 const outboxCols = `id,channel_id,incident_id,payload,attempts,next_attempt,last_error,delivered_at,created_at`
 
 func (s *sqlStore) EnqueueOutbox(ctx context.Context, it domain.NotifyOutboxItem) error {
-	_, err := s.c.exec(ctx, `INSERT INTO notify_outbox(`+outboxCols+`) VALUES(?,?,?,?,?,?,?,?,?)`,
+	_, err := s.c.exec(ctx, `INSERT INTO notify_outbox(`+outboxCols+`) VALUES(?,?,?,?,?,?,?,?,?)
+ON CONFLICT(id) DO NOTHING`,
 		it.ID, it.ChannelID, it.IncidentID, it.Payload, it.Attempts, it.NextAttempt, it.LastError, it.DeliveredAt, it.CreatedAt)
 	return err
+}
+
+func (s *sqlStore) HasNotice(ctx context.Context, incidentID string) (bool, error) {
+	var has bool
+	err := s.c.row(ctx, `SELECT EXISTS (SELECT 1 FROM notify_outbox WHERE incident_id=?)`, incidentID).Scan(&has)
+	return has, err
 }
 
 func (s *sqlStore) ListDueOutbox(ctx context.Context, now time.Time, limit int) ([]domain.NotifyOutboxItem, error) {

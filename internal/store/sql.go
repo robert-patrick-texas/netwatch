@@ -44,6 +44,9 @@ func (s *sqlStore) Close() error { return s.db.Close() }
 // tx runs fn in one transaction. fn must use the conn it gets: SQLite has one
 // connection, so a statement on s.c inside fn would wait for ever.
 func (s *sqlStore) tx(ctx context.Context, fn func(c conn) error) error {
+	if s.db == nil {
+		return fn(s.c) // the store that InTx made: its transaction is open
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -55,6 +58,12 @@ func (s *sqlStore) tx(ctx context.Context, fn func(c conn) error) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// InTx runs fn in one transaction. fn must use the store it gets, and only
+// before it returns.
+func (s *sqlStore) InTx(ctx context.Context, fn func(Store) error) error {
+	return s.tx(ctx, func(c conn) error { return fn(&sqlStore{Clock: s.Clock, c: c}) })
 }
 
 // dialect is what differs between the backends.

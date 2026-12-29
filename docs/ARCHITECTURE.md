@@ -68,7 +68,13 @@ The details, with a worked timeline: `docs/MEASUREMENT.md`.
 A probe result is appended to the spool, then written to the database, then marked as stored
 (the checkpoint); only stored frames are reclaimed. `Accept` returns before the background sync
 (once a second), so the unsynced tail is at risk on a power loss. The default capacity is 4 GiB.
-When the spool is full, it refuses new records and reports the gap. The details:
+When the spool is full, it refuses new records and reports it. Such a result goes straight to
+the database when no older one of its monitor waits, and is lost when the database is down too.
+
+The scheduler records every result in one step (`internal/schedule/record.go`): a new one, and one
+that waited while the database was down. The row, the bucket, the alert state, the incident and
+the notices are one transaction (`Store.InTx`). The results of a monitor stay in order. A result
+that the database refuses is set aside in a file, and does not block the others. The details:
 `docs/SPOOL.md`.
 
 ## Packages
@@ -116,14 +122,17 @@ type Probe interface {
 // a small dialect holds what differs between SQLite and PostgreSQL.
 type Store interface {
     Migrate(ctx context.Context) error
-    ApplyObservation(ctx context.Context, obs domain.Observation) error
+    InTx(ctx context.Context, fn func(Store) error) error
+    ApplyObservationRollup(ctx context.Context, obs domain.Observation, b domain.LatencyBucket) (bool, error)
     // ... inventory, pause and maintenance, results, history, tokens, incidents, notifications, status pages
 }
 
 // The spool sits before the store (internal/spool).
 func (s *Spool) Accept(ctx context.Context, obs domain.Observation) (domain.ObservationID, error)
-func (s *Spool) Commit(ctx context.Context, id domain.ObservationID) error
-func (s *Spool) Replay(ctx context.Context) ([]domain.Observation, error)
+func (s *Spool) Waiting() []Waiting // the results that are not committed, oldest first
+func (s *Spool) Read(id domain.ObservationID) (domain.Observation, bool, error)
+func (s *Spool) Commit(id domain.ObservationID)
+func (s *Spool) SetAside(obs domain.Observation, reason error, at time.Time) error
 ```
 
 `app.Service` is the only way the API, and so every client, changes or reads state.

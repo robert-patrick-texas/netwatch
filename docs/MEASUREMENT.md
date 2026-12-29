@@ -6,6 +6,7 @@
 - Stable phase offset: `fnv64a(monitorID) % interval`, so restarts do not herd. The scheduler looks every 200 ms, so a check can start up to 200 ms after its slot begins.
 - Bounded worker pool (default 64). When every worker is busy, a due check waits for a later look. The check that has waited longest goes first, so no monitor starves. A slot that ends with no check counts once as **missed work**. For a check that waits for a worker, the count grows when the check starts at last.
 - Per-check deadline = `min(interval, timeout)`. The timeout is 10 s unless the monitor sets `timeout_ns`. No API, CLI or import field sets `timeout_ns` yet. The HTTP probe also stops each request at 10 s.
+- While the database cannot be read, the checks go on with the last monitors, groups and targets that the daemon read. The results wait in the spool.
 - No overlapping executions of the same monitor: while a check still runs, each slot it overlaps is skipped and counted once as missed work.
 - **Schedule lag** is how long the check that has waited longest has been due. The scheduler sets it at each look that finds a due check, also when no worker is free. Health shows it as `schedule_lag_ns`, and `/metrics` as `netwatch_schedule_lag_seconds`, beside missed work. A lag that stays well above 0.2 s, or missed work that grows, means the pool is too small (`--workers`) or the checks are too slow.
 - A spread check holds its worker for most of its interval. Give the pool more workers than there are spread monitors.
@@ -58,6 +59,8 @@ Independent flags: **paused** (no schedule), **maintenance** (measure, silence n
 
 Defaults: fail threshold 3, recover threshold 2, stale-after 2× interval.
 
+**Incidents:** a monitor that goes down or degraded gets an incident, and each enabled channel a notice. The incident ends when the monitor is healthy again. The channels hear of the end when they heard of the start. No incident opens for a result from a pause or a maintenance window. When the monitor is still down or degraded after it, the next bad result opens the incident.
+
 ## Availability (time-weighted)
 
 For window `[W0, W1)`:
@@ -102,5 +105,5 @@ Loss example (spread 5): sent=5, ok=3, timeouts=2 → loss=40%, RTTs for 3 succe
 - Mean = RTT sum / OK; loss = lost / sent. A zero divisor gives 0. P50, P90 and P95 come from the histogram, from successful replies only. Each is the midpoint of its slot, so it is within a factor of 2 of the true value.
 - Each stored observation adds to its 1-minute bucket. When the 15-minute bucket of that window already exists, the write adds to it too, in the same transaction. A late write after compaction therefore still counts.
 - Each hour the daemon runs the retention job. It purges old rows. Before it deletes 1-minute buckets, it builds any missing 15-minute bucket from them, so a downtime longer than 30 days loses no 15-minute history. It then builds the 15-minute bucket of each finished window of the last 30 days that has none, 2 minutes after the window ends. Last, it reclaims the spool.
-- An observation that the daemon replays from the spool is added to its bucket once, in the same transaction as its row. It does not change the alert state (see `docs/SPOOL.md`).
+- A result that waited in the spool counts as a new one does, once, with the time of its check: in the history, the buckets, the availability, the alert state and the incidents (see `docs/SPOOL.md`).
 - The SQLite store keeps times as fixed-width UTC text, so text order is time order. PostgreSQL keeps `TIMESTAMPTZ`, with microsecond precision. Text sorts in byte order on both (`COLLATE "C"` on PostgreSQL).

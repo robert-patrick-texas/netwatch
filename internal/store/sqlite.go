@@ -19,8 +19,10 @@ type SQLite struct{ sqlStore }
 func OpenSQLite(path string) (*SQLite, error) {
 	// The settings belong to a connection, not to the file. In the DSN they
 	// hold for each connection that database/sql opens, also a later one.
+	// synchronous is FULL, as the spool drops a result that the database has:
+	// with NORMAL, a power loss can take back the last transactions.
 	dsn := "file:" + (&url.URL{Path: filepath.Clean(path)}).EscapedPath() +
-		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err

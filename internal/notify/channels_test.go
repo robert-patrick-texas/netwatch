@@ -25,6 +25,9 @@ func payload() []byte {
 	})
 }
 
+// when is the time of payload, as the text channels give it.
+const when = "2026-12-01 00:00:00 UTC"
+
 type captured struct {
 	mu     sync.Mutex
 	path   string
@@ -117,8 +120,13 @@ func TestNtfy(t *testing.T) {
 	if c.path != "/ops%2Falerts%3Fx=1" {
 		t.Fatalf("topic must stay one path segment: %s", c.path)
 	}
-	if c.body != "open web: down" || c.header.Get("Title") != "netwatch" || c.header.Get("Authorization") != "Bearer tk" {
+	if c.body != "open web: down\n"+when || c.header.Get("Title") != "netwatch" || c.header.Get("Authorization") != "Bearer tk" {
 		t.Fatalf("body=%q header=%v", c.body, c.header)
+	}
+	// A restart has no state to speak of: its message says what happened.
+	restart := notify.MarshalPayload(notify.Payload{Event: "restart", Monitor: "netwatch", State: domain.StateUnknown, Message: "no clean stop"})
+	if err := n.Send(ctx, map[string]string{"server": hs.URL, "topic": "a"}, restart); err != nil || !strings.HasPrefix(c.body, "restart netwatch: no clean stop\n") {
+		t.Fatalf("restart: %v %q", err, c.body)
 	}
 	if err := n.Send(ctx, map[string]string{"server": hs.URL}, payload()); err == nil {
 		t.Fatal("no topic accepted")
@@ -136,13 +144,13 @@ func TestSlackDiscordTelegram(t *testing.T) {
 		t.Fatal(err)
 	}
 	var m map[string]string
-	if err := json.Unmarshal([]byte(c.body), &m); err != nil || !strings.Contains(m["text"], "web") {
+	if err := json.Unmarshal([]byte(c.body), &m); err != nil || !strings.Contains(m["text"], "web") || !strings.Contains(m["text"], when) {
 		t.Fatalf("slack body %q", c.body)
 	}
 	if err := notify.NewDiscord().Send(ctx, map[string]string{"webhook_url": hs.URL}, payload()); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal([]byte(c.body), &m); err != nil || !strings.Contains(m["content"], "down") {
+	if err := json.Unmarshal([]byte(c.body), &m); err != nil || !strings.Contains(m["content"], "down") || !strings.Contains(m["content"], when) {
 		t.Fatalf("discord body %q", c.body)
 	}
 	tg := notify.NewTelegram()
@@ -150,7 +158,7 @@ func TestSlackDiscordTelegram(t *testing.T) {
 	if err := tg.Send(ctx, map[string]string{"bot_token": "123:abc", "chat_id": "42"}, payload()); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal([]byte(c.body), &m); err != nil || m["chat_id"] != "42" || !strings.Contains(m["text"], "timeout") {
+	if err := json.Unmarshal([]byte(c.body), &m); err != nil || m["chat_id"] != "42" || !strings.Contains(m["text"], "timeout") || !strings.Contains(m["text"], when) {
 		t.Fatalf("telegram body %q", c.body)
 	}
 	if c.path != "/bot123:abc/sendMessage" {
@@ -248,7 +256,8 @@ func startSMTP(t *testing.T, stall bool) *fakeSMTP {
 
 func TestSMTPSendsMessage(t *testing.T) {
 	f := startSMTP(t, false)
-	p := notify.MarshalPayload(notify.Payload{Event: "open", Monitor: "web\r\nBcc: spy@example.net", State: domain.StateDown, Message: "line1\r\nline2"})
+	p := notify.MarshalPayload(notify.Payload{Event: "open", Monitor: "web\r\nBcc: spy@example.net", State: domain.StateDown, Message: "line1\r\nline2",
+		At: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)})
 	err := notify.NewSMTP().Send(context.Background(), map[string]string{
 		"smtp_host": f.addr, "from": "nw@example.com", "to": "ops@example.com",
 		"smtp_user": "u", "smtp_password": "pw",
@@ -268,7 +277,10 @@ func TestSMTPSendsMessage(t *testing.T) {
 	if strings.Count(joined, "RCPT") != 1 {
 		t.Fatalf("extra recipients: %q", joined)
 	}
-	head, _, _ := strings.Cut(f.data, "\r\n\r\n")
+	head, body, _ := strings.Cut(f.data, "\r\n\r\n")
+	if !strings.Contains(body, "line1  line2\r\n"+when) {
+		t.Fatalf("body %q lacks the message or the time", body)
+	}
 	for _, want := range []string{"From: nw@example.com", "To: ops@example.com", "Date: ", "Subject: netwatch open web  Bcc: spy@example.net"} {
 		if !strings.Contains(head, want) {
 			t.Fatalf("header %q missing in:\n%s", want, head)

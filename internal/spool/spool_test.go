@@ -10,6 +10,19 @@ import (
 	"netwatch/internal/domain"
 )
 
+// replay reads every waiting result, oldest first.
+func (s *Spool) replay() ([]domain.Observation, error) {
+	var out []domain.Observation
+	for _, w := range s.Waiting() {
+		obs, ok, err := s.Read(w.ID)
+		if err != nil || !ok {
+			return out, err
+		}
+		out = append(out, obs)
+	}
+	return out, nil
+}
+
 func TestAcceptCommitReplayContiguous(t *testing.T) {
 	dir := t.TempDir()
 	s, err := Open(dir, &Options{Capacity: 1 << 20, SyncEvery: 50 * time.Millisecond})
@@ -28,26 +41,19 @@ func TestAcceptCommitReplayContiguous(t *testing.T) {
 	}
 	_ = s.Sync()
 	// Commit B before A — checkpoint must not skip A
-	if err := s.Commit(context.Background(), "b"); err != nil {
-		t.Fatal(err)
-	}
+	s.Commit("b")
 	if s.Checkpoint().Seq != 0 {
 		t.Fatalf("checkpoint advanced early: %+v", s.Checkpoint())
 	}
-	pending, err := s.Replay(context.Background())
-	if err != nil {
-		t.Fatal(err)
+	pending, err := s.replay()
+	if err != nil || len(pending) != 1 || pending[0].ID != "a" {
+		t.Fatalf("pending=%v err=%v; want a alone, as b is stored", pending, err)
 	}
-	if len(pending) != 2 {
-		t.Fatalf("want both pending, got %d", len(pending))
-	}
-	if err := s.Commit(context.Background(), "a"); err != nil {
-		t.Fatal(err)
-	}
+	s.Commit("a")
 	if s.Checkpoint().Seq != 2 {
 		t.Fatalf("want contiguous seq=2 got %+v", s.Checkpoint())
 	}
-	pending, err = s.Replay(context.Background())
+	pending, err = s.replay()
 	if err != nil || len(pending) != 0 {
 		t.Fatalf("pending after commit=%v err=%v", pending, err)
 	}
@@ -64,7 +70,7 @@ func TestAllZeroLogOpensEmpty(t *testing.T) {
 		t.Fatalf("all-zero log should open: %v", err)
 	}
 	defer s.Close()
-	pending, err := s.Replay(context.Background())
+	pending, err := s.replay()
 	if err != nil || len(pending) != 0 {
 		t.Fatalf("pending=%v err=%v", pending, err)
 	}
@@ -102,7 +108,7 @@ func TestZeroFilledTornTailOpens(t *testing.T) {
 		t.Fatalf("zero torn tail should open: %v", err)
 	}
 	defer s2.Close()
-	pending, err := s2.Replay(context.Background())
+	pending, err := s2.replay()
 	if err != nil || len(pending) != 1 {
 		t.Fatalf("pending=%v err=%v", pending, err)
 	}
@@ -123,9 +129,7 @@ func TestNextSeqSurvivesReclaimRestart(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Commit(context.Background(), id); err != nil {
-			t.Fatal(err)
-		}
+		s.Commit(id)
 	}
 	cp := s.Checkpoint().Seq
 	if err := s.Reclaim(context.Background()); err != nil {
@@ -145,7 +149,7 @@ func TestNextSeqSurvivesReclaimRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = s2.Sync()
-	pending, err := s2.Replay(context.Background())
+	pending, err := s2.replay()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +194,7 @@ func TestTornTailTruncated(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s2.Close()
-	pending, err := s2.Replay(context.Background())
+	pending, err := s2.replay()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,9 +219,7 @@ func TestReclaimAfterCommit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Commit(context.Background(), id); err != nil {
-			t.Fatal(err)
-		}
+		s.Commit(id)
 	}
 	_ = s.Sync()
 	before := s.Size()
@@ -230,7 +232,7 @@ func TestReclaimAfterCommit(t *testing.T) {
 			t.Fatalf("size before=%d after=%d", before, s.Size())
 		}
 	}
-	pending, err := s.Replay(context.Background())
+	pending, err := s.replay()
 	if err != nil || len(pending) != 0 {
 		t.Fatalf("pending=%v err=%v", pending, err)
 	}

@@ -37,9 +37,7 @@ func setupSvc(t *testing.T) (*app.Service, *store.SQLite) {
 	reg := probe.NewRegistry(probe.NewHTTPProbe(), probe.NewTLSProbe(), probe.NewDNSProbe(), probe.NewSSHProbe())
 	sched := schedule.New(st, sp, reg, clock.NewReal(), 4, nil)
 	svc := &app.Service{Store: st, Spool: sp, Scheduler: sched, RequireAuth: true}
-	sched.OnStateChange = func(ctx context.Context, m domain.Monitor, prev, next domain.CheckState, msg string) {
-		_ = svc.HandleStateChange(ctx, m, prev, next, msg)
-	}
+	sched.OnStateChange = svc.HandleStateChange
 	if _, err := svc.EnsureRoot(context.Background()); err != nil {
 		t.Fatal(err)
 	}

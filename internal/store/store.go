@@ -17,6 +17,9 @@ import (
 type Store interface {
 	Close() error
 	Migrate(ctx context.Context) error
+	// InTx stores all that fn writes, or nothing when fn returns an error. fn
+	// uses the store it gets, not this one.
+	InTx(ctx context.Context, fn func(Store) error) error
 
 	// Inventory.
 	UpsertHost(ctx context.Context, h domain.Host) error
@@ -79,7 +82,10 @@ type Store interface {
 	UpsertNotifyChannel(ctx context.Context, ch domain.NotifyChannel) error
 	GetNotifyChannel(ctx context.Context, id string) (domain.NotifyChannel, error)
 	ListNotifyChannels(ctx context.Context) ([]domain.NotifyChannel, error)
+	// EnqueueOutbox changes nothing when an item with this ID is there already.
 	EnqueueOutbox(ctx context.Context, item domain.NotifyOutboxItem) error
+	// HasNotice reports whether any notice of the incident was ever queued.
+	HasNotice(ctx context.Context, incidentID string) (bool, error)
 	ListDueOutbox(ctx context.Context, now time.Time, limit int) ([]domain.NotifyOutboxItem, error)
 	MarkOutboxDelivered(ctx context.Context, id string, at time.Time) error
 	MarkOutboxRetry(ctx context.Context, id string, attempts int, next time.Time, lastErr string) error
