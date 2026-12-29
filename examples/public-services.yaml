@@ -1,0 +1,86 @@
+# Well-known public services, one check of each kind but SSH.
+# Import with: netwatch import [--preview] examples/public-services.yaml
+# Each check is one small request a minute. Keep the interval at 1m or longer: these are
+# other people's servers.
+groups:
+  - name: Google
+  - name: Cloudflare
+  - name: Microsoft 365
+  - name: US government
+    interval: 5m
+  - name: Internet
+monitors:
+  - name: Google Search
+    type: http
+    target: https://www.google.com/
+    group: Google
+  - name: Google DNS
+    type: icmp
+    target: 8.8.8.8
+    group: Google
+  - name: Google DNS answers
+    type: dns
+    target: www.google.com
+    params: {qtype: A, server: 8.8.8.8}
+    group: Google
+  - name: Gmail sending (SMTP)
+    type: tcp
+    target: smtp.gmail.com:587
+    group: Google
+  - name: Cloudflare website
+    type: http
+    target: https://www.cloudflare.com/
+    group: Cloudflare
+  - name: Cloudflare DNS
+    type: icmp
+    target: 1.1.1.1
+    group: Cloudflare
+  - name: Cloudflare DNS answers
+    type: dns
+    target: www.cloudflare.com
+    params: {qtype: A, server: 1.1.1.1}
+    group: Cloudflare
+  - name: Microsoft 365
+    type: http
+    target: https://m365.cloud.microsoft/
+    group: Microsoft 365
+  - name: Microsoft sign-in
+    type: tls
+    target: login.microsoftonline.com:443
+    group: Microsoft 365
+  - name: Outlook
+    type: tcp
+    target: outlook.office365.com:443
+    group: Microsoft 365
+  - name: SharePoint
+    type: tls
+    target: microsoft.sharepoint.com:443
+    group: Microsoft 365
+  - name: OneDrive
+    type: tls
+    target: onedrive.live.com:443
+    group: Microsoft 365
+  - name: Teams
+    type: http
+    target: https://teams.microsoft.com/
+    group: Microsoft 365
+  - name: White House
+    type: http
+    target: https://www.whitehouse.gov/
+    group: US government
+  - name: NASA
+    type: http
+    target: https://www.nasa.gov/
+    group: US government
+  - name: National Weather Service
+    type: http
+    target: https://www.weather.gov/
+    group: US government
+  - name: GitHub
+    type: http
+    target: https://github.com/
+    group: Internet
+  - name: Wikipedia
+    type: http
+    target: https://www.wikipedia.org/
+    group: Internet
