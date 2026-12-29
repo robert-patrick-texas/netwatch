@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"netwatch/internal/domain"
@@ -89,16 +90,42 @@ func (s *sqlStore) ListObservationsBefore(ctx context.Context, id domain.Monitor
 		`WHERE monitor_id=? AND finished_at<? ORDER BY finished_at DESC, id COLLATE "C" DESC LIMIT ?`, id, t, orDefault(limit))
 }
 
+// ListLatest returns the last result of each monitor that has one, with the
+// outcomes of its last n results. It is one statement for all monitors, because
+// every open browser asks for this list every 2 seconds.
+func (s *sqlStore) ListLatest(ctx context.Context, n int) ([]domain.Latest, error) {
+	const last = ` FROM observations WHERE monitor_id=m.id ORDER BY finished_at DESC, id COLLATE "C" DESC LIMIT `
+	return list(ctx, s.c, func(r scanner) (l domain.Latest, err error) {
+		var recent string
+		err = r.Scan(&l.MonitorID, timeCol(&l.FinishedAt), &l.Message, jsonCol(&l.RTTsNs), &l.JitterNs, &l.CollectorSelf, &recent)
+		for o := range strings.SplitSeq(recent, ",") {
+			l.Recent = append(l.Recent, domain.Outcome(o))
+		}
+		return l, err
+	}, `SELECT m.id, o.finished_at, o.message, o.rtts_ns, COALESCE(o.jitter_ns,0), o.collector_self,
+(SELECT string_agg(outcome, ',' ORDER BY finished_at, id COLLATE "C") FROM (SELECT outcome, finished_at, id`+last+`?) r)
+FROM monitors m JOIN observations o ON o.id=(SELECT id`+last+`1) ORDER BY m.id COLLATE "C"`, n)
+}
+
+const selectAlertState = `SELECT monitor_id,state,consecutive_fail,consecutive_ok,last_outcome,last_at,updated_at FROM alert_state `
+
+func scanAlertState(r scanner) (st domain.AlertState, err error) {
+	err = r.Scan(&st.MonitorID, &st.State, &st.ConsecutiveFail, &st.ConsecutiveOK, &st.LastOutcome, timeCol(&st.LastAt), timeCol(&st.UpdatedAt))
+	return st, err
+}
+
 // GetAlertState returns the stored state, or StateUnknown when there is none.
 func (s *sqlStore) GetAlertState(ctx context.Context, id domain.MonitorID) (domain.AlertState, error) {
-	var st domain.AlertState
-	err := s.c.row(ctx, `SELECT monitor_id,state,consecutive_fail,consecutive_ok,last_outcome,last_at,updated_at
-FROM alert_state WHERE monitor_id=?`, id).
-		Scan(&st.MonitorID, &st.State, &st.ConsecutiveFail, &st.ConsecutiveOK, &st.LastOutcome, timeCol(&st.LastAt), timeCol(&st.UpdatedAt))
+	st, err := scanAlertState(s.c.row(ctx, selectAlertState+`WHERE monitor_id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.AlertState{MonitorID: id, State: domain.StateUnknown}, nil
 	}
 	return st, err
+}
+
+// ListAlertStates returns the stored states. A monitor with no result has none.
+func (s *sqlStore) ListAlertStates(ctx context.Context) ([]domain.AlertState, error) {
+	return list(ctx, s.c, scanAlertState, selectAlertState+`ORDER BY monitor_id COLLATE "C"`)
 }
 
 // PutAlertState stores a monitor's state. It returns ErrNoMonitor when the

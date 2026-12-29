@@ -133,6 +133,7 @@ func TestBackendContract(t *testing.T) {
 		{"observations", caseObservations},
 		{"observation_default_limit", caseObservationDefaultLimit},
 		{"alert_state", caseAlertState},
+		{"list_latest", caseListLatest},
 		{"buckets", caseBuckets},
 		{"retention", caseRetention},
 		{"compaction", caseCompaction},
@@ -433,6 +434,45 @@ func caseAlertState(t *testing.T, st fullStore) {
 	}
 	sameTime(t, "last_at", got.LastAt, in.LastAt)
 	sameTime(t, "updated_at", got.UpdatedAt, base)
+	all, err := st.ListAlertStates(ctx)
+	must(t, err)
+	if !reflect.DeepEqual(all, []domain.AlertState{got}) {
+		t.Errorf("list = %+v, want only %+v", all, got)
+	}
+}
+
+// caseListLatest checks that each monitor gets its own last result and outcomes.
+func caseListLatest(t *testing.T, st fullStore) {
+	for _, id := range []domain.MonitorID{"m2", "m1", "no result"} {
+		seedMonitor(t, st, id)
+	}
+	put := func(id string, mon domain.MonitorID, at time.Duration, out domain.Outcome, edit func(*domain.Observation)) {
+		t.Helper()
+		o := obsAt(id, mon, base.Add(at))
+		o.Outcome = out
+		if edit != nil {
+			edit(&o)
+		}
+		must(t, st.ApplyObservation(ctx, o))
+	}
+	put("a4", "m1", 3*time.Minute, domain.OutcomeTimeout, func(o *domain.Observation) {
+		o.Message, o.RTTsNs, o.JitterNs, o.CollectorSelf = "slow, very", []int64{7, 8}, 9, true
+	})
+	put("a1", "m1", 0, domain.OutcomeError, nil)
+	put("a3", "m1", time.Minute, domain.OutcomeFail, nil) // the same time as a2: the ID decides
+	put("a2", "m1", time.Minute, domain.OutcomeDegraded, nil)
+	put("b1", "m2", time.Hour, domain.OutcomeOK, func(o *domain.Observation) { o.RTTsNs = nil })
+
+	got, err := st.ListLatest(ctx, 3)
+	must(t, err)
+	want := []domain.Latest{
+		{MonitorID: "m1", FinishedAt: base.Add(3 * time.Minute), Message: "slow, very", RTTsNs: []int64{7, 8}, JitterNs: 9, CollectorSelf: true,
+			Recent: []domain.Outcome{domain.OutcomeDegraded, domain.OutcomeFail, domain.OutcomeTimeout}},
+		{MonitorID: "m2", FinishedAt: base.Add(time.Hour), Recent: []domain.Outcome{domain.OutcomeOK}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("latest = %+v\nwant     %+v", got, want)
+	}
 }
 
 func bucket1m(mon domain.MonitorID, start time.Time, rtts ...int64) domain.LatencyBucket {

@@ -349,6 +349,14 @@ func TestUsageErrorsSendNothing(t *testing.T) {
 		{"add"}, {"add", "--name", "a"}, {"add", "--name", "a", "--target", "192.0.2.1", "--spread-n", "0"},
 		{"add", "--name", "a", "--target", "192.0.2.1", "--interval", "7s"},
 		{"add", "--name", "a", "--target", "192.0.2.1", "stray"},
+		{"add", "--name", "a", "--target", "192.0.2.1", "--param", "expect_status"},
+		{"add", "--name", "a", "--target", "192.0.2.1", "--expect-status", "ok"},
+		{"add", "--name", "a", "--target", "192.0.2.1", "--timeout", "5"},
+		{"show"}, {"show", "a", "b"}, {"edit"}, {"edit", "a"}, {"edit", "a", "b", "--name", "n"}, {"edit", "--name", "n"},
+		{"edit", "a", "--type", "tcp"}, {"edit", "a", "--fail-threshold", "0"}, {"edit", "a", "--interval", "7s"},
+		{"delete"}, {"delete", "a", "b", "--yes"}, {"delete", "--yes"}, {"delete", "a", "--force"},
+		{"group"}, {"group", "show"}, {"group", "list", "a"}, {"group", "add"}, {"group", "add", "--interval", "1m"}, {"group", "add", "a", "--name", "b"},
+		{"group", "edit", "a"}, {"group", "edit", "--name", "a"}, {"group", "edit", "a", "--interval", "7s"}, {"group", "delete"}, {"group", "delete", "a", "b"},
 		{"check"}, {"check", "a", "b"}, {"check", "--help"},
 		{"history"}, {"history", "id", "--limit", "0"}, {"history", "a", "b"}, {"history", "a", "--limit"},
 		{"avail"}, {"avail", "a", "b"}, {"avail", "a", "--bogus"}, {"buckets"}, {"buckets", "a", "--window"}, {"pause"}, {"resume", "a", "b"},
@@ -387,6 +395,8 @@ func TestDaemonUnreachable(t *testing.T) {
 		{"pause", "a"}, {"maint", "a"}, {"token", "create", "--name", "a"},
 		{"status-page", "create", "--slug", "s", "--title", "T"},
 		{"add", "--name", "a", "--target", "192.0.2.1"},
+		{"show", "a"}, {"edit", "a", "--name", "n"}, {"edit", "a", "--expect-status", "204"}, {"delete", "a"}, {"delete", "a", "--yes"},
+		{"group", "list"}, {"group", "add", "--name", "a"}, {"group", "edit", "a", "--name", "b"}, {"group", "delete", "a"},
 	} {
 		code, _, errs := runCLI(t, args...)
 		if code != ExitUnavailable || !strings.Contains(errs, "cannot reach the daemon") {
@@ -409,9 +419,11 @@ func TestServerErrorsExitFailed(t *testing.T) {
 		{"pause", "a"}, {"resume", "a"}, {"maint", "a"}, {"token", "create", "--name", "a"},
 		{"status-page", "create", "--slug", "s", "--title", "T"},
 		{"add", "--name", "a", "--target", "192.0.2.1"},
+		{"show", "a"}, {"edit", "a", "--name", "n"}, {"edit", "a", "--expect-status", "204"}, {"delete", "a"}, {"delete", "a", "--yes"},
+		{"group", "list"}, {"group", "add", "--name", "a"}, {"group", "edit", "a", "--name", "b"}, {"group", "delete", "a"},
 	} {
-		if code, _, _ := runCLI(t, args...); code != ExitFailed {
-			t.Errorf("%v: exit %d, want %d", args, code, ExitFailed)
+		if code, out, errs := runCLI(t, args...); code != ExitFailed || out != "" || errs != "boom\n" {
+			t.Errorf("%v: exit %d %q %q, want %d with the error on stderr only", args, code, out, errs, ExitFailed)
 		}
 	}
 }

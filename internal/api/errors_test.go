@@ -116,6 +116,10 @@ func TestErrorCodes(t *testing.T) {
 		{api.BadRequest(boom), 400},
 		{fmt.Errorf("group g: %w", store.ErrNotFound), 404},
 		{api.BadRequest(fmt.Errorf("group g: %w", store.ErrNotFound)), 404},
+		{domain.Invalidf("bad name"), 400},
+		{fmt.Errorf("monitor m: %w", store.ErrNoMonitor), 404},
+		{fmt.Errorf("group g: %w", store.ErrGroupInUse), 409},
+		{app.ErrRootGroup, 409},
 	} {
 		rec := httptest.NewRecorder()
 		api.WriteError(rec, e.err)
@@ -135,6 +139,28 @@ func TestStoreFailureIsNot401(t *testing.T) {
 		t.Errorf("the error shows its cause to a caller that is not known: %q", msg)
 	}
 	wantError(t, "no token", do(c.h, route{method: "GET", path: "/api/v1/status"}, nil), 401)
+}
+
+// TestStoreFailureIsNot400 checks that a write the database cannot take is not
+// blamed on its sender.
+func TestStoreFailureIsNot400(t *testing.T) {
+	srv, _, st := setupAPI(t)
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for path, body := range map[string]string{
+		"/api/v1/monitors":        `{"name":"m","type":"http","target":"http://192.0.2.1/"}`,
+		"/api/v1/groups":          `{"name":"g"}`,
+		"/api/v1/tokens":          `{"name":"t"}`,
+		"/api/v1/notify/channels": `{"name":"c","type":"webhook","params":{"url":"http://192.0.2.1/"}}`,
+		"/api/v1/status-pages":    `{"slug":"s","title":"S"}`,
+		"/api/v1/import":          "monitors: []\n",
+	} {
+		req := httptest.NewRequest("POST", path, strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req.WithContext(auth.WithPeerCred(req.Context())))
+		wantError(t, "POST "+path, rec, 500)
+	}
 }
 
 // TestBadWindowIsRefused checks that a time the API cannot read is an error,

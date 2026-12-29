@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"netwatch/internal/app"
+	"netwatch/internal/config"
 	"netwatch/internal/domain"
-	"netwatch/internal/schedule"
 	"netwatch/internal/store"
 )
 
@@ -25,7 +25,7 @@ func (s *Server) addMonitor(w http.ResponseWriter, r *http.Request) error {
 	}
 	m, err := s.Svc.AddMonitor(r.Context(), req)
 	if err != nil {
-		return badRequest(err)
+		return err
 	}
 	m.Params = domain.RedactSecrets(m.Params)
 	return writeJSON(w, http.StatusCreated, m)
@@ -95,10 +95,25 @@ func (s *Server) incidents(w http.ResponseWriter, r *http.Request, id domain.Mon
 
 func (s *Server) check(w http.ResponseWriter, r *http.Request, id domain.MonitorID) error {
 	obs, err := s.Svc.CheckNow(r.Context(), id)
-	if errors.Is(err, schedule.ErrRunning) {
-		return statusError{err, http.StatusConflict}
-	}
 	return reply(w, obs, err)
+}
+
+func (s *Server) config(w http.ResponseWriter, r *http.Request, id domain.MonitorID) error {
+	c, err := s.Svc.MonitorConfig(r.Context(), id)
+	return reply(w, c, err)
+}
+
+func (s *Server) editMonitor(w http.ResponseWriter, r *http.Request, id domain.MonitorID) error {
+	var p app.MonitorPatch
+	if err := decodePatch(w, r, &p); err != nil {
+		return err
+	}
+	c, err := s.Svc.EditMonitor(r.Context(), id, p)
+	return reply(w, c, err)
+}
+
+func (s *Server) deleteMonitor(w http.ResponseWriter, r *http.Request, id domain.MonitorID) error {
+	return done(w, s.Svc.DeleteMonitor(r.Context(), id))
 }
 
 func (s *Server) pause(w http.ResponseWriter, r *http.Request, id domain.MonitorID) error {
@@ -131,20 +146,31 @@ func (s *Server) addGroup(w http.ResponseWriter, r *http.Request) error {
 		Name     string         `json:"name"`
 		ParentID domain.GroupID `json:"parent_id"`
 		Interval string         `json:"interval"`
+		Tags     []string       `json:"tags"`
 	}
 	if err := decodeBody(w, r, &body); err != nil {
 		return err
 	}
-	var iv time.Duration
-	if body.Interval != "" {
-		var err error
-		if iv, err = time.ParseDuration(body.Interval); err != nil {
-			return badRequest(err)
-		}
-	}
-	g, err := s.Svc.CreateGroup(r.Context(), body.Name, body.ParentID, iv)
+	iv, err := config.ParseDuration(body.Interval)
 	if err != nil {
-		return badRequest(err)
+		return err
+	}
+	g, err := s.Svc.CreateGroup(r.Context(), body.Name, body.ParentID, iv, body.Tags...)
+	if err != nil {
+		return err
 	}
 	return writeJSON(w, http.StatusCreated, g)
+}
+
+func (s *Server) editGroup(w http.ResponseWriter, r *http.Request) error {
+	var p app.GroupPatch
+	if err := decodePatch(w, r, &p); err != nil {
+		return err
+	}
+	g, err := s.Svc.EditGroup(r.Context(), domain.GroupID(r.PathValue("id")), p)
+	return reply(w, g, err)
+}
+
+func (s *Server) deleteGroup(w http.ResponseWriter, r *http.Request) error {
+	return done(w, s.Svc.DeleteGroup(r.Context(), domain.GroupID(r.PathValue("id"))))
 }

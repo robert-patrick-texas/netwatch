@@ -29,7 +29,7 @@ func (s *Server) addToken(w http.ResponseWriter, r *http.Request) error {
 	}
 	tok, secret, err := s.Svc.CreateToken(r.Context(), body.Name, body.Role)
 	if err != nil {
-		return badRequest(err)
+		return err
 	}
 	return writeJSON(w, http.StatusCreated, map[string]any{"token": tok, "secret": secret})
 }
@@ -55,7 +55,7 @@ func (s *Server) putNotifyChannel(w http.ResponseWriter, r *http.Request) error 
 	ch.Enabled = true
 	out, err := s.Svc.UpsertNotifyChannel(r.Context(), ch)
 	if err != nil {
-		return badRequest(err)
+		return err
 	}
 	return writeJSON(w, http.StatusCreated, out)
 }
@@ -73,7 +73,7 @@ func (s *Server) putStatusPage(w http.ResponseWriter, r *http.Request) error {
 	}
 	out, err := s.Svc.UpsertStatusPage(r.Context(), sp)
 	if err != nil {
-		return badRequest(err)
+		return err
 	}
 	return writeJSON(w, http.StatusCreated, out)
 }
@@ -96,7 +96,7 @@ func (s *Server) importConfig(w http.ResponseWriter, r *http.Request) error {
 	}
 	results, err := s.Svc.ImportConfig(r.Context(), doc)
 	if err != nil {
-		return badRequest(err)
+		return err
 	}
 	return writeJSON(w, http.StatusOK, map[string]any{
 		"preview": doc.Preview,

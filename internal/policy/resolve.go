@@ -1,9 +1,7 @@
 package policy
 
 import (
-	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"netwatch/internal/domain"
@@ -14,20 +12,10 @@ type Tree struct {
 	Groups map[domain.GroupID]*domain.Group
 }
 
-// NewTree builds the tree for a write. It refuses a duplicate group, a missing
-// parent and a cycle.
-func NewTree(groups []domain.Group) (*Tree, error) {
-	t, problems := TolerantTree(groups)
-	if len(problems) > 0 {
-		return nil, errors.New(strings.Join(problems, "; "))
-	}
-	return t, nil
-}
-
-// TolerantTree builds the tree for a read, so that one bad group cannot stop
-// every monitor. It leaves out a duplicate group and cuts a link to a missing
+// TolerantTree builds the tree, so that one bad group cannot stop every
+// monitor. It leaves out a duplicate group and cuts a link to a missing
 // parent. It cuts a cycle at its first group in the list. The second result
-// names each problem, in the order of the list.
+// names each problem, in the order of the list: a write that makes one is refused.
 func TolerantTree(groups []domain.Group) (*Tree, []string) {
 	t := &Tree{Groups: make(map[domain.GroupID]*domain.Group, len(groups))}
 	var problems []string

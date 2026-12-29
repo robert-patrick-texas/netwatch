@@ -275,6 +275,14 @@ func TestHTTPRedirects(t *testing.T) {
 	}
 }
 
+// TestHTTPHasNoTimeoutOfItsOwn keeps a limit in the client from cutting off a
+// monitor whose timeout is longer. The scheduler puts the timeout in the context.
+func TestHTTPHasNoTimeoutOfItsOwn(t *testing.T) {
+	if d := NewHTTPProbe().Client.Timeout; d != 0 {
+		t.Fatalf("the client stops each request at %s", d)
+	}
+}
+
 func TestHTTPTimeoutAndErrors(t *testing.T) {
 	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -5,7 +5,7 @@
 - Allowed intervals: 10s, 30s, 1m, 5m, 10m, 15m. Default **1m**.
 - Stable phase offset: `fnv64a(monitorID) % interval`, so restarts do not herd. The scheduler looks every 200 ms, so a check can start up to 200 ms after its slot begins.
 - Bounded worker pool (default 64). When every worker is busy, a due check waits for a later look. The check that has waited longest goes first, so no monitor starves. A slot that ends with no check counts once as **missed work**. For a check that waits for a worker, the count grows when the check starts at last.
-- Per-check deadline = `min(interval, timeout)`. The timeout is 10 s unless the monitor sets `timeout_ns`. No API, CLI or import field sets `timeout_ns` yet. The HTTP probe also stops each request at 10 s.
+- Per-check deadline = `min(interval, timeout)`. The timeout is 10 s unless the monitor has its own. A timeout longer than the interval is refused.
 - While the database cannot be read, the checks go on with the last monitors, groups and targets that the daemon read. The results wait in the spool.
 - No overlapping executions of the same monitor: while a check still runs, each slot it overlaps is skipped and counted once as missed work.
 - **Schedule lag** is how long the check that has waited longest has been due. The scheduler sets it at each look that finds a due check, also when no worker is free. Health shows it as `schedule_lag_ns`, and `/metrics` as `netwatch_schedule_lag_seconds`, beside missed work. A lag that stays well above 0.2 s, or missed work that grows, means the pool is too small (`--workers`) or the checks are too slow.
@@ -43,6 +43,7 @@ Each monitor has a type, a target and optional string parameters.
 - **tls:** `degraded` when the leaf certificate expires in fewer than `warn_days`; `fail` when it has expired. Only the leaf certificate's date is checked.
 - **ssh:** the first line from the server must start with `SSH-`. The probe does not log in.
 - **icmp:** IPv4 echo only; an IPv6 target is an error. It needs the unprivileged ping socket (the daemon's group inside `net.ipv4.ping_group_range`) or `CAP_NET_RAW`. Without either, the check is a collector error, which does not change the monitor's state.
+- **IP family:** only `icmp` uses the monitor's `ip_family`. The other checks store it and take any address.
 - `timeout` means the deadline passed (connect, handshake, banner or answer); `fail` means the target answered wrongly or refused; `error` means the check could not run as configured.
 
 ## States
@@ -57,7 +58,7 @@ Each monitor has a type, a target and optional string parameters.
 
 Independent flags: **paused** (no schedule), **maintenance** (measure, silence notify), **collector_degraded**.
 
-Defaults: fail threshold 3, recover threshold 2. The stale limit is always 2× the interval.
+Defaults: fail threshold 3, recover threshold 2. Each monitor can have its own two thresholds. The stale limit is always 2× the interval.
 
 **Incidents:** a monitor that goes down or degraded gets an incident, and each enabled channel a notice. The incident ends when the monitor is healthy again. The channels hear of the end when they heard of the start. No incident opens for a result from a pause or a maintenance window. When the monitor is still down or degraded after it, the next bad result opens the incident.
 

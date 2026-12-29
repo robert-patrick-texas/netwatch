@@ -9,6 +9,9 @@ import (
 	"net/url"
 	"time"
 
+	"netwatch/internal/app"
+	"netwatch/internal/domain"
+	"netwatch/internal/schedule"
 	"netwatch/internal/store"
 )
 
@@ -32,10 +35,14 @@ func writeError(w http.ResponseWriter, err error) {
 	code := http.StatusInternalServerError
 	var se statusError
 	switch {
-	case store.IsNotFound(err):
+	case store.IsNotFound(err), errors.Is(err, store.ErrNoMonitor): // the second: deleted during its check
 		code = http.StatusNotFound
 	case errors.As(err, &se):
 		code = se.code
+	case errors.As(err, new(domain.InvalidError)):
+		code = http.StatusBadRequest
+	case errors.Is(err, store.ErrGroupInUse), errors.Is(err, app.ErrRootGroup), errors.Is(err, schedule.ErrRunning):
+		code = http.StatusConflict
 	}
 	_ = writeJSON(w, code, map[string]string{"error": err.Error()})
 }
@@ -70,8 +77,24 @@ func done(w http.ResponseWriter, err error) error {
 }
 
 func decodeBody(w http.ResponseWriter, r *http.Request, v any) error {
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(v); err != nil {
-		return badRequest(err)
+	return badBody(bodyDecoder(w, r).Decode(v))
+}
+
+// decodePatch reads the settings to change. A field that it does not know is an
+// error: a setting that is misspelled must not look like one that was changed.
+func decodePatch(w http.ResponseWriter, r *http.Request, v any) error {
+	dec := bodyDecoder(w, r)
+	dec.DisallowUnknownFields()
+	return badBody(dec.Decode(v))
+}
+
+func bodyDecoder(w http.ResponseWriter, r *http.Request) *json.Decoder {
+	return json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
+}
+
+func badBody(err error) error {
+	if err != nil {
+		return badRequest(fmt.Errorf("the request body: %w", err))
 	}
 	return nil
 }

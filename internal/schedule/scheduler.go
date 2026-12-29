@@ -353,8 +353,8 @@ func (s *Scheduler) RunOnce(ctx context.Context, id domain.MonitorID) (domain.Ob
 	if err != nil {
 		return domain.Observation{}, err
 	}
-	if len(obs) == 0 {
-		return domain.Observation{}, fmt.Errorf("monitor %s: no observation stored", id)
+	if len(obs) == 0 { // runOne stored one, so a delete came in between
+		return domain.Observation{}, fmt.Errorf("monitor %s: %w", id, store.ErrNoMonitor)
 	}
 	return obs[0], nil
 }

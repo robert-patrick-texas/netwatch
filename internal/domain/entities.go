@@ -33,6 +33,13 @@ type Group struct {
 	Tags       []string `json:"tags,omitempty"`
 }
 
+// RootGroup is the name of the group that is always there. The daemon finds it
+// by this name at each start, so it must keep it.
+const RootGroup = "root"
+
+// IsRoot reports whether g is the root group.
+func (g Group) IsRoot() bool { return g.Name == RootGroup && g.ParentID == nil }
+
 // BoolSetting distinguishes unset / explicit true / explicit false.
 type BoolSetting struct {
 	Set   bool `json:"set"`

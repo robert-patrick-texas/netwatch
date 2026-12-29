@@ -86,13 +86,13 @@ func (s *sqlStore) EnsureRootGroup(ctx context.Context) (domain.GroupID, error) 
 			return err
 		}
 		for _, g := range groups {
-			if g.Name == "root" && g.ParentID == nil {
+			if g.IsRoot() {
 				id = g.ID
 				return nil
 			}
 		}
 		id = domain.GroupID(domain.NewID())
-		return upsertGroup(ctx, c, domain.Group{ID: id, Name: "root", IntervalNs: int64(domain.DefaultInterval)})
+		return upsertGroup(ctx, c, domain.Group{ID: id, Name: domain.RootGroup, IntervalNs: int64(domain.DefaultInterval)})
 	})
 	return id, err
 }

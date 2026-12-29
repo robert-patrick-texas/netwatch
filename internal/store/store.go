@@ -56,8 +56,12 @@ type Store interface {
 	ListObservations(ctx context.Context, id domain.MonitorID, limit int) ([]domain.Observation, error)
 	ListObservationsBetween(ctx context.Context, id domain.MonitorID, from, to time.Time) ([]domain.Observation, error)
 	ListObservationsBefore(ctx context.Context, id domain.MonitorID, t time.Time, limit int) ([]domain.Observation, error)
+	// ListLatest returns the last result of each monitor that has one, with the
+	// outcomes of its last n results.
+	ListLatest(ctx context.Context, n int) ([]domain.Latest, error)
 	PutAlertState(ctx context.Context, s domain.AlertState) error
 	GetAlertState(ctx context.Context, id domain.MonitorID) (domain.AlertState, error)
+	ListAlertStates(ctx context.Context) ([]domain.AlertState, error)
 
 	// History.
 	MergeRollup(ctx context.Context, b domain.LatencyBucket) error

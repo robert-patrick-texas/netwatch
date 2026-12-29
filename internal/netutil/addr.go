@@ -29,6 +29,14 @@ func JoinHostPort(hostOrAddr, defaultPort string) string {
 	return hostOrAddr + ":" + defaultPort
 }
 
+// HTTPURL adds http:// to a target that names no scheme.
+func HTTPURL(target string) string {
+	if strings.Contains(target, "://") {
+		return target
+	}
+	return "http://" + target
+}
+
 // HostOf returns the host portion of an address that may include a port.
 func HostOf(hostOrAddr string) string {
 	hostOrAddr = strings.TrimSpace(hostOrAddr)

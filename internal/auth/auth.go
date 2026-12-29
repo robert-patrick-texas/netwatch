@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
-	"fmt"
 	"net"
 	"net/http"
 	"strings"
@@ -73,12 +72,12 @@ func NewSecret() (string, error) {
 // CreateToken mints a new token; returns the plaintext secret once.
 func (a *Auther) CreateToken(ctx context.Context, name string, role domain.Role) (domain.APIToken, string, error) {
 	if name == "" {
-		return domain.APIToken{}, "", fmt.Errorf("name required")
+		return domain.APIToken{}, "", domain.Invalidf("name required")
 	}
 	switch role {
 	case domain.RoleViewer, domain.RoleOperator, domain.RoleAdmin:
 	default:
-		return domain.APIToken{}, "", fmt.Errorf("invalid role")
+		return domain.APIToken{}, "", domain.Invalidf("invalid role %q: use viewer, operator or admin", role)
 	}
 	secret, err := NewSecret()
 	if err != nil {

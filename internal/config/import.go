@@ -23,14 +23,19 @@ type ImportDoc struct {
 
 // ImportMonitor is one monitor row (matched by name+target+type).
 type ImportMonitor struct {
-	Name     string            `json:"name" yaml:"name"`
-	Type     domain.CheckType  `json:"type" yaml:"type"`
-	Target   string            `json:"target" yaml:"target"`
-	Interval string            `json:"interval,omitempty" yaml:"interval,omitempty"`
-	SpreadN  int               `json:"spread_n,omitempty" yaml:"spread_n,omitempty"`
-	Params   map[string]string `json:"params,omitempty" yaml:"params,omitempty"`
-	Group    string            `json:"group,omitempty" yaml:"group,omitempty"`
-	Delete   bool              `json:"delete,omitempty" yaml:"delete,omitempty"`
+	Name             string            `json:"name" yaml:"name"`
+	Type             domain.CheckType  `json:"type" yaml:"type"`
+	Target           string            `json:"target" yaml:"target"`
+	IPFamily         domain.IPFamily   `json:"ip_family,omitempty" yaml:"ip_family,omitempty"`
+	Interval         string            `json:"interval,omitempty" yaml:"interval,omitempty"`
+	Timeout          string            `json:"timeout,omitempty" yaml:"timeout,omitempty"`
+	SpreadN          int               `json:"spread_n,omitempty" yaml:"spread_n,omitempty"`
+	FailThreshold    int               `json:"fail_threshold,omitempty" yaml:"fail_threshold,omitempty"`
+	RecoverThreshold int               `json:"recover_threshold,omitempty" yaml:"recover_threshold,omitempty"`
+	Params           map[string]string `json:"params,omitempty" yaml:"params,omitempty"`
+	Tags             []string          `json:"tags,omitempty" yaml:"tags,omitempty"`
+	Group            string            `json:"group,omitempty" yaml:"group,omitempty"`
+	Delete           bool              `json:"delete,omitempty" yaml:"delete,omitempty"`
 }
 
 // ImportGroup is a group row matched by name.
@@ -78,20 +83,17 @@ func ParseImport(raw []byte) (ImportDoc, error) {
 
 // MonitorKey is the match key of a monitor row: name, type and target.
 func MonitorKey(name string, typ domain.CheckType, target string) string {
-	return name + "|" + string(typ) + "|" + target
+	return strings.TrimSpace(name) + "|" + string(typ) + "|" + strings.TrimSpace(target)
 }
 
-// ParseInterval parses allowed interval strings.
-func ParseInterval(s string) (time.Duration, error) {
+// ParseDuration reads a duration such as "30s". "" is 0: the default.
+func ParseDuration(s string) (time.Duration, error) {
 	if s == "" {
 		return 0, nil
 	}
 	d, err := time.ParseDuration(s)
 	if err != nil {
-		return 0, err
-	}
-	if !domain.ValidInterval(d) {
-		return 0, fmt.Errorf("invalid interval %s", s)
+		return 0, domain.Invalidf("%q is not a duration, such as 30s or 5m", s)
 	}
 	return d, nil
 }

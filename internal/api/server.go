@@ -70,6 +70,9 @@ func (s *Server) routes() []route {
 		{"GET /api/v1/monitors", viewer, s.listStatus},
 		{"POST /api/v1/monitors", operator, s.addMonitor},
 		{"GET /api/v1/monitors/{id}", viewer, s.onMonitor(s.history)},
+		{"PATCH /api/v1/monitors/{id}", operator, s.onMonitor(s.editMonitor)},
+		{"DELETE /api/v1/monitors/{id}", operator, s.onMonitor(s.deleteMonitor)},
+		{"GET /api/v1/monitors/{id}/config", viewer, s.onMonitor(s.config)},
 		{"GET /api/v1/monitors/{id}/availability", viewer, s.onMonitor(s.availability)},
 		{"GET /api/v1/monitors/{id}/buckets", viewer, s.onMonitor(s.buckets)},
 		{"GET /api/v1/monitors/{id}/incidents", viewer, s.onMonitor(s.incidents)},
@@ -80,6 +83,8 @@ func (s *Server) routes() []route {
 
 		{"GET /api/v1/groups", viewer, s.listGroups},
 		{"POST /api/v1/groups", operator, s.addGroup},
+		{"PATCH /api/v1/groups/{id}", operator, s.editGroup},
+		{"DELETE /api/v1/groups/{id}", operator, s.deleteGroup},
 
 		{"GET /api/v1/tokens", admin, s.listTokens},
 		{"POST /api/v1/tokens", admin, s.addToken},

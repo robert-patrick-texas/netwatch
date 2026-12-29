@@ -21,6 +21,7 @@ export NETWATCH_TOKEN=nw_…
 ```
 
 TLS: `--tls-self-signed` / `--tls-cert`+`--tls-key` / `--acme-domain`.  
+Change a monitor: `netwatch show|edit|delete <monitor-id>`; its groups: `netwatch group list|add|edit|delete`.  
 Backup: `netwatch backup --data-dir ./data --out backup.tgz`.  
 Update: `netwatch update --check-only`.
 

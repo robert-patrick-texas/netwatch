@@ -103,6 +103,9 @@ type StatusPageMonitor struct {
 	// No target, IDs, messages, or collector internals.
 }
 
+// Redacted is what a client sees in place of a secret.
+const Redacted = "***"
+
 // RedactSecrets strips known secret keys from params maps for API responses.
 func RedactSecrets(params map[string]string) map[string]string {
 	if params == nil {
@@ -113,7 +116,7 @@ func RedactSecrets(params map[string]string) map[string]string {
 		lk := k
 		switch {
 		case containsSecretKey(lk):
-			out[k] = "***"
+			out[k] = Redacted
 		default:
 			out[k] = v
 		}

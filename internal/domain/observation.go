@@ -41,3 +41,14 @@ type EffectiveValue struct {
 	Interval time.Duration `json:"interval"`
 	Source   string        `json:"source"` // monitor|group:<id>|default
 }
+
+// Latest is the last result of a monitor, with the outcomes before it.
+type Latest struct {
+	MonitorID     MonitorID
+	FinishedAt    time.Time
+	Message       string
+	RTTsNs        []int64
+	JitterNs      int64
+	CollectorSelf bool
+	Recent        []Outcome // oldest first; the last one is that of this result
+}

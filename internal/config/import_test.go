@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -85,21 +86,6 @@ func TestExampleFileImportsCleanly(t *testing.T) {
 	if len(doc.Monitors) == 0 || len(doc.Groups) == 0 {
 		t.Fatalf("example has no rows: %+v", doc)
 	}
-	for _, g := range doc.Groups {
-		if _, err := ParseInterval(g.Interval); err != nil {
-			t.Errorf("group %s: %v", g.Name, err)
-		}
-	}
-	for _, m := range doc.Monitors {
-		if _, err := ParseInterval(m.Interval); err != nil {
-			t.Errorf("monitor %s: %v", m.Name, err)
-		}
-		switch m.Type {
-		case domain.CheckHTTP, domain.CheckICMP, domain.CheckTCP, domain.CheckTLS, domain.CheckDNS, domain.CheckSSH:
-		default:
-			t.Errorf("monitor %s: type %q", m.Name, m.Type)
-		}
-	}
 	// Examples use documentation names and addresses only.
 	for _, banned := range []string{"1.1.1.1", "8.8.8.8", "9.9.9.9"} {
 		if strings.Contains(string(raw), banned) {
@@ -109,27 +95,22 @@ func TestExampleFileImportsCleanly(t *testing.T) {
 }
 
 func TestMonitorKey(t *testing.T) {
-	if got := MonitorKey("web", domain.CheckHTTP, "https://example.com/"); got != "web|http|https://example.com/" {
-		t.Fatalf("got %q", got)
+	for _, space := range []string{"", " "} { // a stored name and target have none around them
+		if got := MonitorKey(space+"web", domain.CheckHTTP, "https://example.com/"+space); got != "web|http|https://example.com/" {
+			t.Errorf("got %q", got)
+		}
 	}
 }
 
-func TestParseInterval(t *testing.T) {
-	if d, err := ParseInterval(""); err != nil || d != 0 {
-		t.Fatalf("empty: %v %v", d, err)
-	}
-	for _, s := range []string{"10s", "30s", "1m", "5m", "10m", "15m"} {
-		d, err := ParseInterval(s)
-		if err != nil {
-			t.Errorf("%s: %v", s, err)
-		}
-		if want, _ := time.ParseDuration(s); d != want {
-			t.Errorf("%s: got %v", s, d)
+func TestParseDuration(t *testing.T) {
+	for in, want := range map[string]time.Duration{"": 0, "0": 0, "30s": 30 * time.Second, "1m30s": 90 * time.Second} {
+		if got, err := ParseDuration(in); err != nil || got != want {
+			t.Errorf("%q: got %v %v, want %v", in, got, err, want)
 		}
 	}
-	for _, s := range []string{"7s", "1h", "-1m", "soon"} {
-		if _, err := ParseInterval(s); err == nil {
-			t.Errorf("%s: no error", s)
+	for _, in := range []string{"soon", "30", "1 m"} {
+		if _, err := ParseDuration(in); !errors.As(err, new(domain.InvalidError)) {
+			t.Errorf("%q: %v, want an InvalidError", in, err)
 		}
 	}
 }

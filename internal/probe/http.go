@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"netwatch/internal/domain"
+	"netwatch/internal/netutil"
 )
 
 // HTTPProbe performs HTTP(S) status checks.
@@ -26,10 +27,8 @@ type HTTPProbe struct {
 type headerKey struct{}
 
 func NewHTTPProbe() *HTTPProbe {
-	return &HTTPProbe{Client: &http.Client{
-		Timeout:       10 * time.Second,
-		CheckRedirect: checkRedirect,
-	}}
+	// No Timeout here: the context carries the monitor's own.
+	return &HTTPProbe{Client: &http.Client{CheckRedirect: checkRedirect}}
 }
 
 // checkRedirect follows at most 5 redirects. On a redirect to another host
@@ -63,15 +62,11 @@ func (p *HTTPProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.
 	if method == "" {
 		method = http.MethodGet
 	}
-	url := spec.Target
-	if !strings.Contains(url, "://") {
-		url = "http://" + url
-	}
 	var bodyReader io.Reader
 	if b := spec.Params["body"]; b != "" {
 		bodyReader = bytes.NewBufferString(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, url, bodyReader)
+	req, err := http.NewRequestWithContext(ctx, method, netutil.HTTPURL(spec.Target), bodyReader)
 	if err != nil {
 		obs.Outcome = domain.OutcomeError
 		obs.Message = err.Error()

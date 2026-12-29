@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"netwatch/internal/avail"
@@ -25,6 +26,10 @@ type Service struct {
 	RequireAuth bool // force Bearer tokens even on loopback HTTP
 	// Clock drives incidents and the notification outbox. Nil means the real clock.
 	Clock clock.Clock
+
+	// mu lets one change of the monitors and groups run at a time: what an edit
+	// read and checked must still hold when it writes.
+	mu sync.Mutex
 }
 
 func (s *Service) now() time.Time {
@@ -32,19 +37,6 @@ func (s *Service) now() time.Time {
 		return s.Clock.Now().UTC()
 	}
 	return time.Now().UTC()
-}
-
-// AddMonitorRequest creates host+endpoint+monitor in one shot.
-type AddMonitorRequest struct {
-	Name     string            `json:"name"`
-	Type     domain.CheckType  `json:"type"`
-	Target   string            `json:"target"`
-	GroupID  domain.GroupID    `json:"group_id,omitempty"`
-	Interval time.Duration     `json:"interval,omitempty"`
-	Params   map[string]string `json:"params,omitempty"`
-	IPFamily domain.IPFamily   `json:"ip_family,omitempty"`
-	HostName string            `json:"host_name,omitempty"`
-	SpreadN  int               `json:"spread_n,omitempty"`
 }
 
 // StatusRow is a monitor status line for CLI/TUI/web.
@@ -65,7 +57,14 @@ type StatusRow struct {
 	SpreadN           int               `json:"spread_n,omitempty"`
 	Message           string            `json:"message,omitempty"`
 	CollectorDegraded bool              `json:"collector_degraded"`
+	GroupID           domain.GroupID    `json:"group_id"`
+	Group             string            `json:"group"`
+	Tags              []string          `json:"tags"`   // its own, and those of its groups
+	Recent            []domain.Outcome  `json:"recent"` // of the last checks, oldest first
 }
+
+// recentChecks is how many outcomes a status row shows.
+const recentChecks = 30
 
 // BucketView is a latency rollup with computed percentiles.
 type BucketView struct {
@@ -81,71 +80,8 @@ func (s *Service) EnsureRoot(ctx context.Context) (domain.GroupID, error) {
 	return s.Store.EnsureRootGroup(ctx)
 }
 
-// checkAddMonitor checks the fields AddMonitor needs, before anything is stored.
-func checkAddMonitor(req AddMonitorRequest) error {
-	if req.Name == "" || req.Target == "" || req.Type == "" {
-		return fmt.Errorf("name, type, and target are required")
-	}
-	switch req.Type {
-	case domain.CheckHTTP, domain.CheckICMP, domain.CheckTCP, domain.CheckTLS, domain.CheckDNS, domain.CheckSSH:
-	default:
-		return fmt.Errorf("unsupported check type %q", req.Type)
-	}
-	if !domain.ValidInterval(req.Interval) && req.Interval != 0 {
-		return fmt.Errorf("invalid interval %s", req.Interval)
-	}
-	return nil
-}
-
-func (s *Service) AddMonitor(ctx context.Context, req AddMonitorRequest) (domain.Monitor, error) {
-	if err := checkAddMonitor(req); err != nil {
-		return domain.Monitor{}, err
-	}
-	gid := req.GroupID
-	if gid == "" {
-		var err error
-		gid, err = s.EnsureRoot(ctx)
-		if err != nil {
-			return domain.Monitor{}, err
-		}
-	}
-	now := time.Now().UTC()
-	hostName := req.HostName
-	if hostName == "" {
-		hostName = req.Name
-	}
-	h := domain.Host{ID: domain.HostID(domain.NewID()), Name: hostName, CreatedAt: now, UpdatedAt: now}
-	if err := s.Store.UpsertHost(ctx, h); err != nil {
-		return domain.Monitor{}, err
-	}
-	fam := req.IPFamily
-	if fam == "" {
-		fam = domain.IPAny
-	}
-	ep := domain.Endpoint{
-		ID: domain.EndpointID(domain.NewID()), HostID: h.ID, Name: req.Name,
-		Target: req.Target, IPFamily: fam, CreatedAt: now, UpdatedAt: now,
-	}
-	if err := s.Store.UpsertEndpoint(ctx, ep); err != nil {
-		return domain.Monitor{}, err
-	}
-	spread := req.SpreadN
-	if spread <= 0 {
-		spread = 1
-	}
-	m := domain.Monitor{
-		ID: domain.MonitorID(domain.NewID()), EndpointID: ep.ID, PrimaryGroup: gid,
-		Name: req.Name, Type: req.Type, Params: req.Params,
-		IntervalNs: int64(req.Interval), SpreadN: spread,
-		FailThreshold: domain.DefaultFailThreshold, RecoverThreshold: domain.DefaultRecoverThreshold,
-		CreatedAt: now, UpdatedAt: now,
-	}
-	if err := s.Store.UpsertMonitor(ctx, m); err != nil {
-		return domain.Monitor{}, err
-	}
-	return m, nil
-}
-
+// ListStatus returns a row for each monitor. It runs the same few statements for
+// any number of monitors: each open browser asks for the list every 2 seconds.
 func (s *Service) ListStatus(ctx context.Context) ([]StatusRow, error) {
 	monitors, err := s.Store.ListMonitors(ctx)
 	if err != nil {
@@ -160,46 +96,57 @@ func (s *Service) ListStatus(ctx context.Context) ([]StatusRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	epByID := map[domain.EndpointID]domain.Endpoint{}
+	targets := make(map[domain.EndpointID]string, len(eps))
 	for _, e := range eps {
-		epByID[e.ID] = e
+		targets[e.ID] = e.Target
+	}
+	states, err := s.Store.ListAlertStates(ctx)
+	if err != nil {
+		return nil, err
+	}
+	stateOf := make(map[domain.MonitorID]domain.AlertState, len(states))
+	for _, st := range states {
+		stateOf[st.MonitorID] = st
+	}
+	results, err := s.Store.ListLatest(ctx, recentChecks)
+	if err != nil {
+		return nil, err
+	}
+	latest := make(map[domain.MonitorID]domain.Latest, len(results))
+	for _, l := range results {
+		latest[l.MonitorID] = l
 	}
 	spoolDeg := s.Spool != nil && (s.Spool.Degraded() || s.Spool.GapExposed())
 	now := time.Now().UTC()
-	var rows []StatusRow
+	rows := make([]StatusRow, 0, len(monitors))
 	for _, m := range monitors {
-		st, _ := s.Store.GetAlertState(ctx, m.ID)
+		st := stateOf[m.ID]
 		ev := tree.ResolveInterval(m)
-		ep := epByID[m.EndpointID]
-		staleAfter := ev.Interval * time.Duration(domain.DefaultStaleMult)
 		if !m.Paused {
-			st = domain.MarkStale(st, now, staleAfter)
-		}
-		row := StatusRow{
-			MonitorID: m.ID, Name: m.Name, Type: m.Type, Target: ep.Target,
-			State: st.State, LastOutcome: st.LastOutcome, LastAt: st.LastAt,
-			Interval: ev.Interval, IntervalSource: ev.Source,
-			Paused: m.Paused, SpreadN: m.SpreadN, CollectorDegraded: spoolDeg,
-		}
-		if m.MaintenanceUntil != nil && m.MaintenanceUntil.After(now) {
-			row.Maintenance = true
-		}
-		if obs, err := s.Store.ListObservations(ctx, m.ID, 1); err == nil && len(obs) > 0 {
-			row.Message = obs[0].Message
-			if obs[0].CollectorSelf {
-				row.CollectorDegraded = true
-			}
-			if len(obs[0].RTTsNs) > 0 {
-				row.LastRTTNs = obs[0].RTTsNs[0]
-			}
-			row.JitterNs = obs[0].JitterNs
-			if st.LastAt.IsZero() {
-				row.LastOutcome = obs[0].Outcome
-				row.LastAt = obs[0].FinishedAt
-			}
+			st = domain.MarkStale(st, now, ev.Interval*time.Duration(domain.DefaultStaleMult))
 		}
 		if st.State == "" {
-			row.State = domain.StateUnknown
+			st.State = domain.StateUnknown
+		}
+		last := latest[m.ID]
+		row := StatusRow{
+			MonitorID: m.ID, Name: m.Name, Type: m.Type, Target: targets[m.EndpointID],
+			State: st.State, LastOutcome: st.LastOutcome, LastAt: st.LastAt,
+			Interval: ev.Interval, IntervalSource: ev.Source,
+			Paused: m.Paused, Maintenance: m.MaintenanceUntil != nil && m.MaintenanceUntil.After(now),
+			JitterNs: last.JitterNs, SpreadN: m.SpreadN, Message: last.Message,
+			CollectorDegraded: spoolDeg || last.CollectorSelf,
+			GroupID:           m.PrimaryGroup, Tags: tree.MergeTags(m), Recent: last.Recent,
+		}
+		if g := tree.Groups[m.PrimaryGroup]; g != nil {
+			row.Group = g.Name
+		}
+		if len(last.RTTsNs) > 0 {
+			row.LastRTTNs = last.RTTsNs[0]
+		}
+		// A check that could not run leaves no state, only its result.
+		if n := len(last.Recent); n > 0 && st.LastAt.IsZero() {
+			row.LastOutcome, row.LastAt = last.Recent[n-1], last.FinishedAt
 		}
 		rows = append(rows, row)
 	}
@@ -352,44 +299,6 @@ func (s *Service) CheckNow(ctx context.Context, id domain.MonitorID) (domain.Obs
 		return domain.Observation{}, fmt.Errorf("scheduler not available")
 	}
 	return s.Scheduler.RunOnce(ctx, id)
-}
-
-func (s *Service) CreateGroup(ctx context.Context, name string, parent domain.GroupID, interval time.Duration) (domain.Group, error) {
-	if name == "" {
-		return domain.Group{}, fmt.Errorf("name is required")
-	}
-	if interval != 0 && !domain.ValidInterval(interval) {
-		return domain.Group{}, fmt.Errorf("invalid interval %s", interval)
-	}
-	groups, err := s.Store.ListGroups(ctx)
-	if err != nil {
-		return domain.Group{}, err
-	}
-	if parent != "" {
-		found := false
-		for _, g := range groups {
-			if g.ID == parent {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return domain.Group{}, fmt.Errorf("parent group %s not found", parent)
-		}
-	}
-	g := domain.Group{ID: domain.GroupID(domain.NewID()), Name: name, IntervalNs: int64(interval)}
-	if parent != "" {
-		g.ParentID = &parent
-	}
-	// Reject cycles / duplicates via tree build of prospective set.
-	trial := append(groups, g)
-	if _, err := policy.NewTree(trial); err != nil {
-		return domain.Group{}, err
-	}
-	if err := s.Store.UpsertGroup(ctx, g); err != nil {
-		return domain.Group{}, err
-	}
-	return g, nil
 }
 
 func (s *Service) Health(ctx context.Context) map[string]any {
