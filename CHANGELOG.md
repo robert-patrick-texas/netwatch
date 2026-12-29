@@ -12,12 +12,16 @@ from 0.1.0 keeps all data. Read "Changed" first if you have scripts that use the
   give, and the next check uses them. `delete` without `--yes` says what would go, and deletes
   nothing.
 - **More settings for a monitor:** timeout, failure and recovery thresholds, IP family and tags,
-  when you add, edit or import it.
+  when you add, edit or import it. The CLI takes 0 for the default, as the API does, also for
+  `--spread-n`.
+- **A secret stays with its server.** An edit that moves an HTTP target to another scheme, host or
+  port gets 400 while the monitor keeps a stored `authorization`, `header` or `body`. Enter them
+  again, or remove them.
 - **A new web UI.** The overview counts the monitors by state, lists the problems first with their
   reason, and groups the rest. Filter it by text or by state. The strip beside each monitor shows
   its last 30 real checks; before, it repeated the current state.
-- **A page for each monitor,** with its own address: availability for 24 hours, 7 days and 30 days
-  with how much of the time was measured, a latency chart, recent checks, incidents and settings.
+- **A page for each monitor,** with its own address: availability for 24 hours and 7 days with how
+  much of the time was measured, a latency chart, recent checks, incidents and settings.
 - **The web UI fits more places:** a phone, a keyboard, a screen reader, the system's light or dark
   theme, and a path behind a reverse proxy, such as `https://example.com/netwatch/`.
   `docs/TLS.md` has a complete nginx example.
@@ -29,6 +33,7 @@ from 0.1.0 keeps all data. Read "Changed" first if you have scripts that use the
   for it (`spool_waiting`) or that it refused (`spool_rejected`), how long the check that has
   waited longest has been due (`schedule_lag_ns`), and bad groups (`group_problems`).
 - **The status list and the live stream** also give each monitor's group, tags and last 30 outcomes.
+  `not_run` among them is a check that netwatch itself could not run.
 - **`GET /api/v1/me`** gives the role of the caller.
 - **README:** a new front page, a start in five minutes, and a tour with pictures. Its example
   monitors are well-known public services (`examples/public-services.yaml`). `make screenshots`
@@ -48,7 +53,22 @@ from 0.1.0 keeps all data. Read "Changed" first if you have scripts that use the
   monitor 404, and a time, window or bucket kind that the API cannot read 400: before, it was
   ignored, and the answer was for another time. An empty list is `[]`, never `null`. A path with
   a slash at its end, such as `/api/v1/monitors/ID/pause/`, gets 404.
+- **Names, targets, tags and IDs with a control character** get 400, and in an address 404.
+- **A target takes no user name or password.** Use the `authorization` parameter. A target from
+  0.1.0 that has one keeps working, and shows as `http://***@host/`.
+- **The ntfy topic,** and an ntfy server address with a sign-in, now read `***`.
+- **A write from a browser that sends no `Sec-Fetch-Site`** gets 403 when its `Origin` is another
+  host or port. Behind a proxy on a port other than 443, pass on `Host $http_host` (`docs/TLS.md`).
 - **`/api/v1/ready` gives 503 while the database is down,** not only when the spool is full.
+- **A degraded monitor that goes down tells its channels:** one notice more, with the event `open`,
+  the same `incident_id` and the state `down`.
+- **The latency of a check with several probes** is the mean of its replies, in the status list
+  (`last_rtt_ns`) and in each client. Before, it was the first reply.
+- **The message of a failed HTTP check starts with the cause,** such as
+  `dial tcp 192.0.2.10:443: connect: connection refused`. It no longer repeats the method and the
+  URL. After a redirect to another server, it names that server.
+- **The message of a check** is one line of 500 characters at most, with no control characters, so a
+  target cannot write to your terminal. The SSH check reads 1,024 bytes at most.
 - **The web UI asks for the token** and has a sign-out. It sends the token in a header, never in an
   address, so a bookmark of the page with `?token=` no longer signs in.
 - **Raw checks are kept 8 days,** not 7, so that a 7-day report is complete. A longer report shows
@@ -61,9 +81,20 @@ from 0.1.0 keeps all data. Read "Changed" first if you have scripts that use the
 - **The first start after the upgrade** builds an index that the hourly clean-up uses. That takes
   about one second for two million results on a fast disk.
 - **A token's last use** is written once a minute at most, not at each request.
+- **The SQLite file is readable by its owner and group only.** A start corrects the file of an older
+  version.
+- **PostgreSQL:** netwatch uses 10 connections at most, and the locks of a daemon that is gone end
+  after 60 seconds. A start that finds the locks of another session waits for up to 90 seconds, and
+  then says so.
 
 ### Fixed
 
+- **A database that hangs no longer stops the checks.** One dead connection could stop every check
+  and every notice, while health said that all was well. No write waits without an end now, and a
+  result is in the spool before it waits, so a crash does not lose it.
+- **15-minute history stays whole.** The hourly clean-up overwrote about one in four 15-minute
+  buckets with a part of its data when it became 30 days old. What 0.1.0 damaged does not come back.
+  The clean-up is also about 9 times faster, and notices no longer wait for it.
 - **After a database outage:** the results that waited now count. They go in by the time of each
   check, and open and end incidents at those times. A target that is still down gives one notice,
   with the time it went down.
@@ -78,7 +109,16 @@ from 0.1.0 keeps all data. Read "Changed" first if you have scripts that use the
   as the result that caused them.
 - **A monitor that goes down in a pause or a maintenance window,** and is still down after it, gets
   its incident and its notice.
+- **An incident that 0.1.0 left open for a healthy monitor** ends at the upgrade. It hid the next
+  outage.
+- **Notices arrive in order.** The end of an incident waits for the notice of its start, so the last
+  word on a target that is up is never "down". A channel that does not answer holds up no other
+  channel.
 - **Slack, Discord, Telegram, ntfy and email notices** give the time of the event.
+- **A check that netwatch itself could not run,** such as a ping without the right to send one, no
+  longer counts as lost in the latency history.
+- **An HTTP check drops its credentials** on a redirect from https to http.
+- **A check now** goes on when its client leaves, and its result counts.
 - **Availability reports** leave out every past pause and maintenance window, not only the latest
   one. They cover their whole window: before, a report read only the newest 10,000 checks, about 28
   hours at a 10 s interval. A monitor that was already down counts as down from the first moment.
@@ -90,9 +130,10 @@ from 0.1.0 keeps all data. Read "Changed" first if you have scripts that use the
   monitors could wait forever.
 - **The public status page** shows each state with its own mark and word. A monitor that is unknown,
   stale or paused no longer has a green dot. When the database fails, the page says that it is not
-  available, not that it does not exist.
-- **A failure of the database** gives 500. Before, a good token got 401 and a write got 400, as if
-  the user were wrong.
+  available, not that it does not exist. However many people load it, it cannot slow down the checks:
+  all public pages and live streams share one read of the database a second.
+- **A failure of the database** gives 500 with a fixed text, and the cause is in the daemon's log.
+  Before, a good token got 401 and a write got 400, as if the user were wrong.
 - **A live stream ends when its token is revoked,** no longer holds up a stop of the daemon for 5
   seconds, and tells nginx not to buffer it.
 - **`netwatch add`, `check` and `import`** wait for a spread check or a large import to end. They
@@ -110,7 +151,10 @@ from 0.1.0 keeps all data. Read "Changed" first if you have scripts that use the
 - **The spool directory is safer:** a second daemon on the same data directory refuses to start (on
   Linux), and a disk error while the spool opens no longer cuts results from it.
 - **The Unix socket** has mode 0660 from its first moment.
-- **The daemon closes a connection** that does not send its request headers within 10 seconds.
+- **The daemon closes a connection** that does not send its request headers within 10 seconds or its
+  body within 30, or that is idle for 2 minutes.
+- **The daemon stops at once.** It no longer waits for the timeout of a check, for a notification
+  channel, or for a PostgreSQL lock at its start.
 - **The log** names a database that cannot be read once, not five times a second.
 - **Docs:** the table in `docs/PARITY.md` has one column, a row for each operation, so GitHub
   shows it whole. Two rows were wrong there: "Pause / resume" had its values in the wrong

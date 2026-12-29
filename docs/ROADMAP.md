@@ -25,16 +25,19 @@ What is next, what is not done yet, and what is done.
 
 - [ ] Availability reports longer than 7 days. Raw checks are kept 8 days, and older time is
   unknown. A stored total of up, down, unknown and excluded time for each hour, written before
-  the raw checks go, would give 30-day and yearly reports.
+  the raw checks go, would give 30-day and yearly reports. Until then the web UI shows 24 hours
+  and 7 days only.
 - [ ] A history of the interval and the thresholds. A report reads old checks with the settings
   of now, so a shorter interval turns old time unknown, and a longer one can hide an old gap.
 - [ ] A spread check holds a worker for most of its interval. With as many spread monitors as
   workers (64 by default), other checks wait.
 - [ ] The missed work of a check that waits for a worker counts only when that check starts. A
   check-now, a pause or a restart that comes first loses it.
-- [ ] The scheduler reads all monitors and groups from the database five times a second. With
-  1,000 monitors on SQLite the idle daemon uses about 3% of one CPU core. Measure again
+- [ ] The scheduler reads all monitors, groups and targets from the database five times a second.
+  With 1,000 monitors on SQLite the idle daemon uses about 5% of one CPU core. Measure again
   (`BenchmarkTick`) before a much larger number of monitors.
+- [ ] When the database hangs, and does not refuse, the first results wait up to 15 seconds for it.
+  Their monitors run no check in that time.
 
 ### Storage
 
@@ -50,15 +53,28 @@ What is next, what is not done yet, and what is done.
   minutes. A restart starts that time again.
 - [ ] A record whose error always names a fault of the database, such as a damaged page, is never
   set aside. It holds its monitor and the checkpoint until the database is repaired.
-- [ ] A daemon that starts while the database is down exits, and does not wait for it.
+- [ ] A daemon that starts while the database is down exits, and does not wait for it. A start that
+  finds the PostgreSQL locks of a lost 0.1.0 daemon exits after 90 seconds, and again at each
+  restart, until the server drops them. From 0.2.0 on, a lost daemon leaves no lock for longer than
+  60 seconds.
+- [ ] A SIGTERM does not end the opening of a SQLite database, such as a long upgrade.
 - [ ] Two daemons on one database. The lock on the spool stops a second daemon with the same
   spool, on Linux only. Nothing stops two daemons with their own spools on one PostgreSQL database.
 - [ ] Resolved incidents, and notices that were delivered or given up, are never purged.
+- [ ] The hourly clean-up reads the times of all 1-minute buckets of 30 days, one monitor at a time:
+  about 27 ms for each on SQLite, so about half a minute an hour for 1,000 monitors (computed from
+  20).
+- [ ] Latency buckets that 0.1.0 wrote still count the checks that netwatch could not run as lost.
+  They go when their time is over: 30 days for the 1-minute buckets, 400 days for the 15-minute ones.
 - [ ] A power loss during a sync is not tested.
 
 ### API and clients
 
 - [ ] Show dead-lettered notifications to an operator.
+- [ ] A channel gets at most 50 notices a minute, so 1,000 monitors that fail at once take 20 minutes
+  for each channel.
+- [ ] A monitor that goes from degraded to down while the database is down gets its second notice
+  with the time of its last result, not the time it went down.
 - [ ] Notification channels in the CLI and the web UI: only the API sets them up.
 - [ ] Tokens, status pages and import in the web UI. In the CLI: incidents, and lists of the tokens
   and the status pages. `status-page create` takes monitor IDs only, not names or a group.
@@ -69,8 +85,8 @@ What is next, what is not done yet, and what is done.
   stored, and a second run adds the rest.
 - [ ] While the database holds a bad group, which only a direct change of the database can make,
   every change of a group is refused unless it repairs one.
-- [ ] Live updates that send only what changed. Each open browser reads the whole status list
-  every 2 seconds: about 54 ms for 1,000 monitors on SQLite, and 89 KB for 200 monitors.
+- [ ] Live updates that send only what changed. They send the whole status list every 2 seconds:
+  89 KB for 200 monitors. All streams and public pages share one read of the database a second.
 - [ ] A latency bucket of an hour or more. The 30-day chart reads up to 2,880 buckets, again each
   minute while the page is open.
 - [ ] The web UI keeps its token in localStorage, which every page of the same host name can read

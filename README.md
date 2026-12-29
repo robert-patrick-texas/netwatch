@@ -15,8 +15,8 @@ a terminal UI.
   minutes.
 - **States you can trust:** a monitor is down only after several failures in a row. Time with
   no data is unknown: it never counts as up or as down.
-- **History:** latency charts, incidents, and availability for the last 24 hours and 7 days. For
-  now, the 30-day figure covers only the last 8 days. Pauses and maintenance windows do not count
+- **History:** latency charts, incidents, and availability for the last 24 hours and 7 days. A
+  longer report covers only the last 8 days for now. Pauses and maintenance windows do not count
   against any of them.
 - **Notifications:** webhook, ntfy, Slack, Discord, Telegram and email. You set them up through
   the API.
