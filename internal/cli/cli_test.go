@@ -353,14 +353,15 @@ func TestUsageErrorsSendNothing(t *testing.T) {
 	}
 	cases := [][]string{
 		{"status", "--bogus"}, {"status", "extra"},
-		{"add"}, {"add", "--name", "a"}, {"add", "--name", "a", "--target", "192.0.2.1", "--spread-n", "0"},
+		{"add"}, {"add", "--name", "a"}, {"add", "--name", "a", "--target", "192.0.2.1", "--spread-n", "-1"},
 		{"add", "--name", "a", "--target", "192.0.2.1", "--interval", "7s"},
 		{"add", "--name", "a", "--target", "192.0.2.1", "stray"},
 		{"add", "--name", "a", "--target", "192.0.2.1", "--param", "expect_status"},
 		{"add", "--name", "a", "--target", "192.0.2.1", "--expect-status", "ok"},
+		{"add", "--name", "a", "--target", "192.0.2.1", "--expect-status", "0"},
 		{"add", "--name", "a", "--target", "192.0.2.1", "--timeout", "5"},
 		{"show"}, {"show", "a", "b"}, {"edit"}, {"edit", "a"}, {"edit", "a", "b", "--name", "n"}, {"edit", "--name", "n"},
-		{"edit", "a", "--type", "tcp"}, {"edit", "a", "--fail-threshold", "0"}, {"edit", "a", "--interval", "7s"},
+		{"edit", "a", "--type", "tcp"}, {"edit", "a", "--fail-threshold", "-1"}, {"edit", "a", "--interval", "7s"},
 		{"delete"}, {"delete", "a", "b", "--yes"}, {"delete", "--yes"}, {"delete", "a", "--force"},
 		{"group"}, {"group", "show"}, {"group", "list", "a"}, {"group", "add"}, {"group", "add", "--interval", "1m"}, {"group", "add", "a", "--name", "b"},
 		{"group", "edit", "a"}, {"group", "edit", "--name", "a"}, {"group", "edit", "a", "--interval", "7s"}, {"group", "delete"}, {"group", "delete", "a", "b"},

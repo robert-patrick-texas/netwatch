@@ -83,9 +83,9 @@ func newMonitorFlags(name string) *monitorFlags {
 	f.Func("group", "name or ID of the group", textFlag(&f.group))
 	f.Func("interval", "10s|30s|1m|5m|10m|15m; 0 takes the group's", intervalFlag(&f.patch.Interval))
 	f.Func("timeout", "at most the interval; 0 takes the default", durationFlag(&f.patch.Timeout))
-	f.Func("spread-n", "probes per interval (1=single, >1=spread)", countFlag(&f.patch.SpreadN))
-	f.Func("fail-threshold", "failures in a row before down", countFlag(&f.patch.FailThreshold))
-	f.Func("recover-threshold", "successes in a row before healthy", countFlag(&f.patch.RecoverThreshold))
+	f.Func("spread-n", "probes per interval (1=single, >1=spread); 0 takes the default", countFlag(&f.patch.SpreadN, 0))
+	f.Func("fail-threshold", "failures in a row before down; 0 takes the default", countFlag(&f.patch.FailThreshold, 0))
+	f.Func("recover-threshold", "successes in a row before healthy; 0 takes the default", countFlag(&f.patch.RecoverThreshold, 0))
 	f.Func("ip-family", "any|ipv4|ipv6", textFlag(&f.patch.IPFamily))
 	f.Func("tags", "comma-separated; \"\" removes all", tagsFlag(&f.patch.Tags))
 	f.Func("param", "KEY=VALUE, a parameter of the check; KEY= removes it; can repeat", func(v string) error {
@@ -98,7 +98,7 @@ func newMonitorFlags(name string) *monitorFlags {
 	})
 	f.Func("expect-status", "expected HTTP status", func(v string) error {
 		f.params["expect_status"] = v
-		return countFlag(new(*int))(v)
+		return countFlag(new(*int), 1)(v)
 	})
 	return f
 }
@@ -140,11 +140,11 @@ func textFlag[T ~string](dst **T) func(string) error {
 	}
 }
 
-func countFlag(dst **int) func(string) error {
+func countFlag(dst **int, least int) func(string) error {
 	return func(v string) error {
 		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 {
-			return errors.New("use a whole number from 1")
+		if err != nil || n < least {
+			return fmt.Errorf("use a whole number from %d", least)
 		}
 		*dst = &n
 		return nil

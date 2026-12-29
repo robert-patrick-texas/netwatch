@@ -124,9 +124,9 @@ Settings of a monitor:
   --group G              The name or ID of a group
   --interval D           10s, 30s, 1m, 5m, 10m or 15m; 0 takes the group's
   --timeout D            At most the interval; 0 takes the default, 10s
-  --spread-n N           Probes in each interval
-  --fail-threshold N     Failures in a row before the monitor is down
-  --recover-threshold N  Successes in a row before it is healthy again
+  --spread-n N           Probes in each interval; 0 takes the default, 1
+  --fail-threshold N     Failures in a row before the monitor is down; 0 takes the default, 3
+  --recover-threshold N  Successes in a row before it is healthy again; 0 takes the default, 2
   --ip-family F          any, ipv4 or ipv6
   --tags a,b             "" removes all
   --param KEY=VALUE      A parameter of the check; KEY= removes it. Can repeat

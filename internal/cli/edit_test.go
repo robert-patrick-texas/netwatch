@@ -72,8 +72,11 @@ func TestShowEditDelete(t *testing.T) {
 	if err != nil || len(m.Params) != 2 || m.Params["authorization"] != "Bearer s3cret" || m.Params["expect_status"] != "204" {
 		t.Errorf("params after the edit: %v %v", m.Params, err)
 	}
-	want(t, ExitOK, "edit", id, "--group", "root", "--interval", "0", "--timeout", "0", "--tags", "")
-	if c := config(); c.Interval != 0 || c.Timeout != 0 || len(c.Tags) != 0 || c.GroupID == before.GroupID {
+	want(t, ExitOK, "edit", id, "--spread-n", "4", "--recover-threshold", "4")
+	want(t, ExitOK, "edit", id, "--group", "root", "--interval", "0", "--timeout", "0", "--tags", "",
+		"--spread-n", "0", "--fail-threshold", "0", "--recover-threshold", "0")
+	if c := config(); c.Interval != 0 || c.Timeout != 0 || len(c.Tags) != 0 || c.GroupID == before.GroupID ||
+		c.SpreadN != 1 || c.FailThreshold != domain.DefaultFailThreshold || c.RecoverThreshold != domain.DefaultRecoverThreshold {
 		t.Errorf("back to the defaults: %+v", c)
 	}
 
