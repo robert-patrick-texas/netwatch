@@ -23,7 +23,7 @@ func (s *Server) publicPage(r *http.Request) (domain.StatusPagePublic, error) {
 	if store.IsNotFound(err) {
 		err = store.ErrNotFound
 	} else if err != nil {
-		err = errors.New("the status page is not available")
+		err = statusError{errors.New("the status page is not available"), http.StatusInternalServerError}
 	}
 	return page, err
 }

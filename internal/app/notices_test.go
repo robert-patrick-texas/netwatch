@@ -227,14 +227,14 @@ func silentHook(t *testing.T) (url string, asked <-chan struct{}) {
 func TestSilentChannelHoldsUpNoOther(t *testing.T) {
 	r := newNoticeRig(t) // its channel works
 	url, asked := silentHook(t)
-	_, err := r.svc.UpsertNotifyChannel(t.Context(), domain.NotifyChannel{Name: "a silent one", Type: "webhook", Enabled: true, Params: map[string]string{"url": url}})
+	_, err := r.svc.UpsertNotifyChannel(t.Context(), domain.NotifyChannel{Name: "a silent one", Type: "slack", Enabled: true, Params: map[string]string{"url": url}})
 	r.must(err)
 	for _, name := range []string{"a", "b", "c"} {
 		r.m = monitor(t, r.svc, name)
 		r.change(domain.StateHealthy, domain.StateDown)
 	}
-	impatient := notify.NewRegistry(&notify.WebhookNotifier{Client: &http.Client{Timeout: 200 * time.Millisecond}})
-	r.must(r.svc.DrainOutbox(t.Context(), impatient))
+	impatient := &notify.SlackNotifier{WebhookNotifier: &notify.WebhookNotifier{Client: &http.Client{Timeout: 100 * time.Millisecond}}}
+	r.must(r.svc.DrainOutbox(t.Context(), notify.NewRegistry(notify.NewWebhook(), impatient)))
 	if r.hits() != 3 || len(asked) != 1 {
 		t.Fatalf("the channel that works got %d notices, want 3; the silent one %d, want 1 and no more after its timeout", r.hits(), len(asked))
 	}

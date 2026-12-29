@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net"
@@ -102,6 +103,9 @@ func (s *Service) buildMonitor(req AddMonitorRequest, groups []domain.Group) (ne
 	if err := keepSecrets(m.Params, nil); err != nil {
 		return newMonitor{}, err
 	}
+	if err := cmp.Or(domain.CheckText("host name", h.Name), checkNoSignIn(m.Type, ep.Target)); err != nil {
+		return newMonitor{}, err
+	}
 	if err := checkMonitor(&m, &ep, groups); err != nil {
 		return newMonitor{}, err
 	}
@@ -162,7 +166,7 @@ func (s *Service) monitor(ctx context.Context, id domain.MonitorID) (domain.Moni
 
 func configOf(m domain.Monitor, ep domain.Endpoint) MonitorConfig {
 	c := MonitorConfig{
-		ID: m.ID, Name: m.Name, Type: m.Type, Target: ep.Target, IPFamily: ep.IPFamily, GroupID: m.PrimaryGroup,
+		ID: m.ID, Name: m.Name, Type: m.Type, Target: domain.RedactTarget(ep.Target), IPFamily: ep.IPFamily, GroupID: m.PrimaryGroup,
 		Interval: time.Duration(m.IntervalNs), Timeout: time.Duration(m.TimeoutNs),
 		SpreadN: m.SpreadN, FailThreshold: m.FailThreshold, RecoverThreshold: m.RecoverThreshold,
 		Params: domain.RedactSecrets(m.Params), Tags: m.Tags, Paused: m.Paused, MaintenanceUntil: m.MaintenanceUntil,
@@ -188,13 +192,18 @@ func (s *Service) EditMonitor(ctx context.Context, id domain.MonitorID, p Monito
 	if p.Type != nil && *p.Type != m.Type {
 		return MonitorConfig{}, domain.Invalidf("the type of a monitor cannot change from %s to %s: add a new monitor", m.Type, *p.Type)
 	}
+	from := ep.Target
+	// A client that sends back the target it read does not change it.
+	if p.Target != nil && strings.TrimSpace(*p.Target) != domain.RedactTarget(from) {
+		ep.Target = *p.Target
+	}
+	kept := keptSecrets(m.Params, p.Params)
 	if p.Params != nil {
 		if err := keepSecrets(*p.Params, m.Params); err != nil {
 			return MonitorConfig{}, err
 		}
 	}
 	set(&m.Name, p.Name)
-	set(&ep.Target, p.Target)
 	set(&ep.IPFamily, p.IPFamily)
 	set(&m.PrimaryGroup, p.GroupID)
 	set(&m.IntervalNs, (*int64)(p.Interval))
@@ -206,6 +215,11 @@ func (s *Service) EditMonitor(ctx context.Context, id domain.MonitorID, p Monito
 	set(&m.Tags, p.Tags)
 	if err := checkMonitor(&m, &ep, groups); err != nil {
 		return MonitorConfig{}, err
+	}
+	if ep.Target != from {
+		if err := cmp.Or(checkNoSignIn(m.Type, ep.Target), checkMove(m.Type, from, ep.Target, kept)); err != nil {
+			return MonitorConfig{}, err
+		}
 	}
 	if err := s.Store.UpdateMonitor(ctx, m, ep); err != nil {
 		return MonitorConfig{}, err
@@ -234,6 +248,9 @@ func checkMonitor(m *domain.Monitor, ep *domain.Endpoint, groups []domain.Group)
 	m.Name, ep.Target = strings.TrimSpace(m.Name), strings.TrimSpace(ep.Target)
 	if m.Name == "" || ep.Target == "" || m.Type == "" {
 		return domain.Invalidf("name, type, and target are required")
+	}
+	if err := cmp.Or(domain.CheckText("name", m.Name), domain.CheckText("target", ep.Target)); err != nil {
+		return err
 	}
 	if err := checkTarget(m.Type, ep.Target); err != nil {
 		return err
@@ -303,6 +320,52 @@ func checkTarget(typ domain.CheckType, target string) error {
 	return nil
 }
 
+// checkNoSignIn refuses an http target such as http://user:password@host/. Who
+// may read the status reads the target. Older versions took one, so a monitor
+// that has it keeps it.
+func checkNoSignIn(typ domain.CheckType, target string) error {
+	if u, err := url.Parse(netutil.HTTPURL(target)); typ == domain.CheckHTTP && err == nil && u.User != nil {
+		return domain.Invalidf("the target %q holds a sign-in, which every reader would see: put it in the parameter \"authorization\"", domain.RedactTarget(target))
+	}
+	return nil
+}
+
+// keptSecrets names the stored secrets that an edit to params keeps. Nil params
+// keep all.
+func keptSecrets(stored map[string]string, params *map[string]string) (names []string) {
+	for k, v := range domain.RedactSecrets(stored) {
+		if v == domain.Redacted && (params == nil || (*params)[k] == domain.Redacted) {
+			names = append(names, k)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+// checkMove refuses a new target on another server while the monitor keeps a
+// secret that only the old one may get. Else a user who may edit a monitor could
+// read its secrets, which the API hides from everyone.
+func checkMove(typ domain.CheckType, from, to string, kept []string) error {
+	if len(kept) == 0 || serverOf(typ, from) == serverOf(typ, to) {
+		return nil
+	}
+	return domain.Invalidf("the new target is another server: enter these parameters again, or remove them: %s", strings.Join(kept, ", "))
+}
+
+// serverOf returns the scheme, host and port of an http target, and any other
+// target as it is.
+func serverOf(typ domain.CheckType, target string) string {
+	u, err := url.Parse(netutil.HTTPURL(target))
+	if typ != domain.CheckHTTP || err != nil {
+		return target
+	}
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	}
+	return u.Scheme + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port)
+}
+
 // checkTimeout refuses a timeout that the next check would cut off.
 func checkTimeout(m domain.Monitor, tree *policy.Tree) error {
 	interval := tree.ResolveInterval(m).Interval
@@ -320,6 +383,9 @@ func cleanTags(tags []string) ([]string, error) {
 		t = strings.TrimSpace(t)
 		if strings.Contains(t, ",") {
 			return nil, domain.Invalidf("the tag %q holds a comma", t)
+		}
+		if err := domain.CheckText("tag", t); err != nil {
+			return nil, err
 		}
 		if t != "" && !slices.Contains(out, t) {
 			out = append(out, t)

@@ -177,6 +177,7 @@ func run(parent context.Context, args []string, errOut io.Writer) int {
 	sched.OnStateChange = svc.HandleStateChange
 
 	apiSrv := api.New(svc)
+	apiSrv.Log = log
 	handler := apiSrv.Handler()
 	if len(nets) > 0 {
 		handler = (&proxytrust.Trust{Nets: nets}).Middleware(handler)

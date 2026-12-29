@@ -1,8 +1,12 @@
 package domain
 
 import (
+	"maps"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Role controls API authorization.
@@ -106,37 +110,65 @@ type StatusPageMonitor struct {
 // Redacted is what a client sees in place of a secret.
 const Redacted = "***"
 
-// RedactSecrets strips known secret keys from params maps for API responses.
+// RedactSecrets hides the values of the secret keys, for API responses.
 func RedactSecrets(params map[string]string) map[string]string {
+	return redact(params, func(k, _ string) bool { return secretKey(k) })
+}
+
+// RedactChannel is RedactSecrets for a notification channel. Who knows an ntfy
+// topic can read its notices and send false ones, and the URL of a server can
+// hold a sign-in.
+func RedactChannel(params map[string]string) map[string]string {
+	return redact(params, func(k, v string) bool {
+		return secretKey(k) || k == "topic" || (k == "server" && strings.Contains(v, "@"))
+	})
+}
+
+func redact(params map[string]string, secret func(k, v string) bool) map[string]string {
 	if params == nil {
 		return nil
 	}
-	out := make(map[string]string, len(params))
+	out := maps.Clone(params)
 	for k, v := range params {
-		lk := k
-		switch {
-		case containsSecretKey(lk):
+		if secret(k, v) {
 			out[k] = Redacted
-		default:
-			out[k] = v
 		}
 	}
 	return out
 }
 
-func containsSecretKey(k string) bool {
-	lk := strings.ToLower(k)
-	switch lk {
-	case "password", "token", "secret", "api_key", "authorization", "auth",
-		"webhook_url", "smtp_password", "bot_token", "access_token",
-		"url", "header", "headers", "body":
+func secretKey(k string) bool {
+	k = strings.ToLower(k)
+	switch k {
+	case "authorization", "auth", "webhook_url", "url", "header", "headers", "body":
 		return true
-	default:
-		// Heuristic: keys that look like credentials.
-		if strings.Contains(lk, "token") || strings.Contains(lk, "secret") ||
-			strings.Contains(lk, "password") || strings.Contains(lk, "api_key") {
-			return true
-		}
-		return false
 	}
+	// Keys that look like credentials.
+	return slices.ContainsFunc([]string{"token", "secret", "password", "api_key"}, func(part string) bool { return strings.Contains(k, part) })
+}
+
+// RedactTarget hides the sign-in of a target such as http://user:password@host/.
+func RedactTarget(target string) string {
+	start := 0
+	if i := strings.Index(target, "://"); i >= 0 {
+		start = i + len("://")
+	}
+	host := target[start:]
+	if i := strings.IndexAny(host, "/?#"); i >= 0 {
+		host = host[:i]
+	}
+	at := strings.LastIndexByte(host, '@')
+	if at < 0 {
+		return target
+	}
+	return target[:start] + Redacted + target[start+at:]
+}
+
+// CheckText refuses a name, a target or an ID that holds a control character or
+// is not UTF-8. PostgreSQL takes no NUL, and a terminal obeys some of the others.
+func CheckText(what, s string) error {
+	if !utf8.ValidString(s) || strings.ContainsFunc(s, unicode.IsControl) {
+		return Invalidf("the %s %q holds a control character", what, s)
+	}
+	return nil
 }

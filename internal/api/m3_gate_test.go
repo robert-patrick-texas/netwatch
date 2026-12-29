@@ -77,7 +77,7 @@ func TestNotifyURLRedacted(t *testing.T) {
 	_, svc, _ := setupAPI(t)
 	ch, err := svc.UpsertNotifyChannel(context.Background(), domain.NotifyChannel{
 		Name: "hook", Type: "webhook",
-		Params:  map[string]string{"url": "https://example.com/secret-hook", "topic": "ok"},
+		Params:  map[string]string{"url": "https://example.com/secret-hook", "topic": "private", "server": "https://ntfy.example.com", "smtp_host": "mail.example.com"},
 		Enabled: true,
 	})
 	if err != nil {
@@ -86,8 +86,22 @@ func TestNotifyURLRedacted(t *testing.T) {
 	if ch.Params["url"] != "***" {
 		t.Fatalf("url not redacted: %v", ch.Params)
 	}
-	if ch.Params["topic"] != "ok" {
-		t.Fatalf("topic should remain: %v", ch.Params)
+	if ch.Params["topic"] != "***" {
+		t.Fatalf("topic not redacted: who knows it can read and send notices: %v", ch.Params)
+	}
+	if ch.Params["server"] != "https://ntfy.example.com" || ch.Params["smtp_host"] != "mail.example.com" {
+		t.Fatalf("server and smtp_host are not secret: %v", ch.Params)
+	}
+	// A server with a sign-in is. The client that sends it back keeps it.
+	ch.Params["server"] = "https://bob:hunter2@ntfy.example.com"
+	for range 2 {
+		if ch, err = svc.UpsertNotifyChannel(context.Background(), ch); err != nil || ch.Params["server"] != "***" {
+			t.Fatalf("server with a sign-in: %v %v", ch.Params, err)
+		}
+	}
+	stored, err := svc.Store.GetNotifyChannel(context.Background(), ch.ID)
+	if err != nil || stored.Params["server"] != "https://bob:hunter2@ntfy.example.com" || stored.Params["topic"] != "private" {
+		t.Fatalf("stored: %v %v", stored.Params, err)
 	}
 }
 

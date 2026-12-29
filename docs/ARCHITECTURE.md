@@ -166,8 +166,8 @@ func (s *Spool) SetAside(obs domain.Observation, reason error, at time.Time) err
 | Boundary | Trust | Controls |
 |---|---|---|
 | Unix socket | local operator | file mode 0660; a peer with the daemon's user ID is admin (`SO_PEERCRED`) |
-| HTTP API | remote | loopback by default; tokens with roles; `--require-auth`; TLS modes (`docs/TLS.md`) |
-| Probe traffic | untrusted targets | timeouts; no credentials or custom headers sent to another host on a redirect |
+| HTTP API | remote | loopback by default; tokens with roles; `--require-auth`; TLS modes (`docs/TLS.md`); all public pages and live streams share one read of the database a second |
+| Probe traffic | untrusted targets | timeouts; no credentials or custom headers sent to another host, or in clear text, on a redirect; what a target sends is cut and cleaned |
 | Import | operator | checked, with a preview |
 | Spool and database files | daemon user | the owner and the group only (0640), in a directory of mode 0750 |
 

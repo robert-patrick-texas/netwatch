@@ -68,6 +68,10 @@ func TestOneValidation(t *testing.T) {
 		{"fail threshold", m.ID, app.MonitorPatch{FailThreshold: new(1001)}, "fail_threshold must be from 1"},
 		{"recover threshold", m.ID, app.MonitorPatch{RecoverThreshold: new(-2)}, "recover_threshold must be from 1"},
 		{"IP family", m.ID, app.MonitorPatch{IPFamily: new(domain.IPFamily("ipx"))}, `unknown IP family "ipx"`},
+		{"control character in the name", m.ID, app.MonitorPatch{Name: new("a\x00b")}, "holds a control character"},
+		{"control character in the target", m.ID, app.MonitorPatch{Target: new("192.0.2.1\x1b:443")}, "holds a control character"},
+		{"control character in a tag", m.ID, app.MonitorPatch{Tags: new([]string{"a\x07"})}, "holds a control character"},
+		{"sign-in in the target", web.ID, app.MonitorPatch{Target: new("http://bob:hunter2@192.0.2.1/")}, `the target "http://***@192.0.2.1/" holds a sign-in`},
 		{"tag with a comma", m.ID, app.MonitorPatch{Tags: new([]string{"a,b"})}, "holds a comma"},
 		{"secret that is not stored", m.ID, app.MonitorPatch{Params: new(map[string]string{"password": "***"})}, "no value is stored"},
 	} {
@@ -158,10 +162,10 @@ func TestEditMonitorChangesOnlyWhatItNames(t *testing.T) {
 		t.Errorf("an empty edit: %+v %v, want %+v", got, err, want)
 	}
 	got, err = svc.EditMonitor(ctx, m.ID, app.MonitorPatch{
-		Name: new("web 2"), Target: new(" https://example.net/ "), GroupID: &g.ID, Timeout: new(20 * time.Second),
+		Name: new("web 2"), Target: new(" https://example.com/new "), GroupID: &g.ID, Timeout: new(20 * time.Second),
 		Params: new(map[string]string{"authorization": "***", "expect_status": "204"}), Type: new(domain.CheckHTTP),
 	})
-	want.Name, want.Target, want.GroupID, want.Timeout = "web 2", "https://example.net/", g.ID, 20*time.Second
+	want.Name, want.Target, want.GroupID, want.Timeout = "web 2", "https://example.com/new", g.ID, 20*time.Second
 	want.Params = map[string]string{"authorization": "***", "expect_status": "204"}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("edit: %+v %v\nwant  %+v", got, err, want)
@@ -186,6 +190,100 @@ func TestEditMonitorChangesOnlyWhatItNames(t *testing.T) {
 	wantInvalid(t, "another type", err, "add a new monitor")
 	if _, err := svc.EditMonitor(ctx, "none", app.MonitorPatch{}); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("unknown monitor: %v", err)
+	}
+}
+
+// TestSecretsStayWithTheirServer moves a monitor with secrets. The API shows them
+// to nobody, so an edit must not send them to a server of the editor's choice.
+func TestSecretsStayWithTheirServer(t *testing.T) {
+	svc, st := setupSvc(t)
+	secrets := map[string]string{"authorization": "Bearer s3cret", "header": "X-Api-Key: k3y"}
+	keep := &map[string]string{"authorization": "***", "header": "***", "method": "HEAD"}
+	enter := &map[string]string{"authorization": "Bearer new"} // and the header goes
+	for _, c := range []struct {
+		target string
+		params *map[string]string
+		ok     bool
+	}{
+		{"https://example.com/other?q=1", nil, true},
+		{"https://EXAMPLE.com:443/", keep, true},
+		{"https://example.net/", nil, false},
+		{"https://example.net/", keep, false},
+		{"https://example.net/", enter, true},
+		{"https://example.net/", &map[string]string{}, true},
+		{"https://example.net/", &map[string]string{"authorization": "Bearer new", "header": "***"}, false},
+		{"https://example.com:8443/", nil, false},
+		{"http://example.com/", nil, false},
+		{"example.com", nil, false}, // http
+	} {
+		m, err := svc.AddMonitor(t.Context(), app.AddMonitorRequest{Name: "web", Type: domain.CheckHTTP, Target: "https://example.com/", Params: maps.Clone(secrets)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := app.MonitorPatch{Target: &c.target}
+		if c.params != nil {
+			p.Params = new(maps.Clone(*c.params))
+		}
+		_, err = svc.EditMonitor(t.Context(), m.ID, p)
+		if c.ok && err != nil {
+			t.Errorf("%s with %v: %v", c.target, c.params, err)
+		}
+		if !c.ok {
+			wantInvalid(t, c.target, err, "enter these parameters again, or remove them: ")
+			if stored, err := st.GetMonitor(t.Context(), m.ID); err != nil || !maps.Equal(stored.Params, secrets) {
+				t.Errorf("a refused edit changed the parameters: %v %v", stored.Params, err)
+			}
+		}
+	}
+	plain := monitor(t, svc, "plain")
+	if _, err := svc.EditMonitor(t.Context(), plain.ID, app.MonitorPatch{Target: new("https://example.net/")}); err != nil {
+		t.Errorf("a monitor with no secret: %v", err)
+	}
+}
+
+// TestSignInOfAnOldTargetIsHidden has a monitor of 0.1.0, which took a password
+// in the target. It must keep working, and nobody may read the password.
+func TestSignInOfAnOldTargetIsHidden(t *testing.T) {
+	svc, st := setupSvc(t)
+	ctx := t.Context()
+	m := monitor(t, svc, "web")
+	const target, shown = "http://bob:hunter2@192.0.2.1/x?q=a@b", "http://***@192.0.2.1/x?q=a@b"
+	stored := func() string {
+		t.Helper()
+		ep, err := st.GetEndpoint(ctx, m.EndpointID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ep.Target
+	}
+	ep, err := st.GetEndpoint(ctx, m.EndpointID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep.Target = target
+	if err := st.UpsertEndpoint(ctx, ep); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := svc.ListStatus(ctx)
+	if err != nil || rows[0].Target != shown {
+		t.Errorf("status shows %+v %v, want %s", rows, err, shown)
+	}
+	// An edit that sends back what it read, and one that leaves the target out.
+	for _, p := range []app.MonitorPatch{{Name: new("web 2"), Target: new(shown)}, {Name: new("web 3")}} {
+		if c, err := svc.EditMonitor(ctx, m.ID, p); err != nil || c.Target != shown || c.Name != *p.Name || stored() != target {
+			t.Errorf("edit: %+v %v, stored %s", c, err, stored())
+		}
+	}
+	_, err = svc.EditMonitor(ctx, m.ID, app.MonitorPatch{Target: new("http://***@192.0.2.1/y")})
+	wantInvalid(t, "another path with the hidden sign-in", err, "holds a sign-in")
+
+	res, err := svc.ImportConfig(ctx, config.ImportDoc{Monitors: []config.ImportMonitor{{Name: "n", Type: domain.CheckHTTP, Target: target}}})
+	if err != nil || len(res) != 1 || res[0].Action != "error" || strings.Contains(res[0].Key+res[0].Message, "hunter2") {
+		t.Errorf("import: %+v %v, want an error with no password", res, err)
+	}
+	doc := config.RedactDoc(config.ImportDoc{Monitors: []config.ImportMonitor{{Target: target}}})
+	if doc.Monitors[0].Target != shown {
+		t.Errorf("the import answers with %s", doc.Monitors[0].Target)
 	}
 }
 

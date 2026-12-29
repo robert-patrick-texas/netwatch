@@ -27,9 +27,18 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) error {
 		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b)
 		flusher.Flush()
 	}
-	rows, err := s.Svc.ListStatus(r.Context())
+	failing := false // the log says so once
+	sendError := func(err error) {
+		if !failing {
+			s.Log.Error("live stream", "err", err)
+		}
+		failing = true
+		_, text := answerFor(err)
+		send("error", map[string]string{"error": text})
+	}
+	rows, err := s.Svc.RecentStatus(r.Context())
 	if err != nil {
-		send("error", map[string]string{"error": err.Error()})
+		sendError(err)
 		return nil
 	}
 	send("snapshot", map[string]any{"at": time.Now().UTC(), "rows": rows})
@@ -54,15 +63,16 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) error {
 			if role, err := s.Auth.Role(r); err == nil && !role.CanRead() {
 				return nil
 			}
-			rows, err := s.Svc.ListStatus(r.Context())
+			rows, err := s.Svc.RecentStatus(r.Context())
 			if err != nil {
 				if !staleSent && time.Since(lastGood) > listErrStaleAfter {
 					send("stale", map[string]any{"since": lastGood.UTC(), "reason": "status_error"})
 					staleSent = true
 				}
-				send("error", map[string]string{"error": err.Error()})
+				sendError(err)
 				continue
 			}
+			failing = false
 			// Collector stall: every active observed monitor is older than
 			// interval*DefaultStaleMult (never-observed monitors do not count).
 			if collectorStale(rows, time.Now().UTC()) {

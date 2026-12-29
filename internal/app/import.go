@@ -49,10 +49,11 @@ func (s *Service) ImportConfig(ctx context.Context, doc config.ImportDoc) ([]con
 	}
 	for _, row := range doc.Monitors {
 		key := config.MonitorKey(row.Name, row.Type, row.Target)
+		shown := config.MonitorKey(row.Name, row.Type, domain.RedactTarget(row.Target))
 		if row.Delete {
-			im.report("monitor", key, "delete", im.deleteMonitor(ctx, key))
+			im.report("monitor", shown, "delete", im.deleteMonitor(ctx, key))
 		} else {
-			im.report("monitor", key, "create", im.addMonitor(ctx, key, row))
+			im.report("monitor", shown, "create", im.addMonitor(ctx, key, row))
 		}
 	}
 	// A group goes after the groups in it, in any order of the rows: try again

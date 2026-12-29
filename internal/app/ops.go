@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -224,17 +225,19 @@ func (s *Service) drainChannel(ctx context.Context, reg *notify.Registry, id str
 }
 
 func (s *Service) UpsertNotifyChannel(ctx context.Context, ch domain.NotifyChannel) (domain.NotifyChannel, error) {
+	if err := cmp.Or(domain.CheckText("id", ch.ID), domain.CheckText("name", ch.Name)); err != nil {
+		return ch, err
+	}
 	var old domain.NotifyChannel
+	ch.CreatedAt = s.now()
 	if ch.ID == "" {
 		ch.ID = string(domain.NewID())
-		ch.CreatedAt = s.now()
 	} else {
 		var err error
-		if old, err = s.Store.GetNotifyChannel(ctx, ch.ID); err != nil && !store.IsNotFound(err) {
-			return ch, err
-		}
-		if ch.CreatedAt.IsZero() {
+		if old, err = s.Store.GetNotifyChannel(ctx, ch.ID); err == nil {
 			ch.CreatedAt = old.CreatedAt
+		} else if !store.IsNotFound(err) {
+			return ch, err
 		}
 	}
 	if err := keepSecrets(ch.Params, old.Params); err != nil {
@@ -243,7 +246,7 @@ func (s *Service) UpsertNotifyChannel(ctx context.Context, ch domain.NotifyChann
 	if err := s.Store.UpsertNotifyChannel(ctx, ch); err != nil {
 		return ch, err
 	}
-	ch.Params = domain.RedactSecrets(ch.Params)
+	ch.Params = domain.RedactChannel(ch.Params)
 	return ch, nil
 }
 
@@ -253,7 +256,7 @@ func (s *Service) ListNotifyChannels(ctx context.Context) ([]domain.NotifyChanne
 		return nil, err
 	}
 	for i := range chs {
-		chs[i].Params = domain.RedactSecrets(chs[i].Params)
+		chs[i].Params = domain.RedactChannel(chs[i].Params)
 	}
 	return chs, nil
 }
@@ -263,23 +266,29 @@ func (s *Service) UpsertStatusPage(ctx context.Context, sp domain.StatusPage) (d
 	if sp.Slug == "" || sp.Title == "" {
 		return sp, domain.Invalidf("slug and title required")
 	}
-	old, err := s.Store.GetStatusPageBySlug(ctx, sp.Slug)
-	if err != nil && !store.IsNotFound(err) {
+	note := strings.NewReplacer("\n", "", "\r", "", "\t", "").Replace(sp.IncidentNote) // it can have more than one line
+	if err := cmp.Or(domain.CheckText("id", sp.ID), domain.CheckText("slug", sp.Slug), domain.CheckText("title", sp.Title),
+		domain.CheckText("branding", sp.Branding), domain.CheckText("incident note", note)); err != nil {
 		return sp, err
 	}
-	if err == nil && old.ID != sp.ID {
-		return sp, domain.Invalidf("another status page has the slug %q", sp.Slug)
+	pages, err := s.Store.ListStatusPages(ctx)
+	if err != nil {
+		return sp, err
 	}
 	now := s.now()
+	sp.CreatedAt, sp.UpdatedAt = now, now
+	for _, old := range pages {
+		switch {
+		case old.ID == sp.ID:
+			sp.CreatedAt = old.CreatedAt
+		case old.Slug == sp.Slug:
+			return sp, domain.Invalidf("another status page has the slug %q", sp.Slug)
+		}
+	}
 	if sp.ID == "" {
 		sp.ID = string(domain.NewID())
-		sp.CreatedAt = now
 	}
-	sp.UpdatedAt = now
-	if err := s.Store.UpsertStatusPage(ctx, sp); err != nil {
-		return sp, err
-	}
-	return sp, nil
+	return sp, s.Store.UpsertStatusPage(ctx, sp)
 }
 
 func (s *Service) ListStatusPages(ctx context.Context) ([]domain.StatusPage, error) {
@@ -300,7 +309,7 @@ func (s *Service) PublicStatusPage(ctx context.Context, slug string) (domain.Sta
 	if !sp.Public {
 		return domain.StatusPagePublic{}, store.ErrNotFound
 	}
-	rows, err := s.ListStatus(ctx)
+	rows, err := s.RecentStatus(ctx)
 	if err != nil {
 		return domain.StatusPagePublic{}, err
 	}

@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"netwatch/internal/api"
 	"netwatch/internal/app"
 	"netwatch/internal/auth"
 	"netwatch/internal/domain"
@@ -80,6 +79,35 @@ func TestUnknownMonitorIs404(t *testing.T) {
 	}
 }
 
+// TestNamesThatNothingHas asks for IDs and slugs that PostgreSQL cannot even look up.
+func TestNamesThatNothingHas(t *testing.T) {
+	c, _, _, _ := adminClient(t)
+	admin := map[string]string{"Authorization": "Bearer " + c.secret}
+	for _, bad := range []string{"%00", "a%00b", "%ff"} {
+		for _, rt := range []route{
+			{method: "GET", path: "/api/v1/monitors/" + bad}, {method: "GET", path: "/api/v1/monitors/" + bad + "/config"},
+			{method: "DELETE", path: "/api/v1/groups/" + bad}, {method: "DELETE", path: "/api/v1/status-pages/" + bad},
+			{method: "GET", path: "/status/" + bad}, {method: "GET", path: "/api/v1/public/status/" + bad},
+		} {
+			wantError(t, rt.method+" "+rt.path, do(c.h, rt, admin), 404)
+		}
+	}
+}
+
+// TestStreamHidesTheCause opens the live stream while the database is gone.
+func TestStreamHidesTheCause(t *testing.T) {
+	srv, _, st := setupAPI(t)
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("GET", "/api/v1/events", nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req.WithContext(auth.WithPeerCred(req.Context())))
+	if out := rec.Body.String(); !strings.HasPrefix(out, "event: error\ndata: {\"error\":\"the daemon failed") || strings.Contains(out, "sql") {
+		t.Errorf("stream: %q", out)
+	}
+}
+
 // TestCheckInProgressIs409 asks for a check while one of the same monitor runs.
 func TestCheckInProgressIs409(t *testing.T) {
 	c, _, svc, _ := adminClient(t)
@@ -108,6 +136,7 @@ func TestCheckInProgressIs409(t *testing.T) {
 
 // TestErrorCodes checks which status each kind of error gets.
 func TestErrorCodes(t *testing.T) {
+	srv, _, _ := setupAPI(t)
 	boom := errors.New("boom")
 	for _, e := range []struct {
 		err  error
@@ -122,8 +151,11 @@ func TestErrorCodes(t *testing.T) {
 		{fmt.Errorf("monitor m: %w", schedule.ErrWaits), 503},
 	} {
 		rec := httptest.NewRecorder()
-		api.WriteError(rec, e.err)
-		wantError(t, e.err.Error(), rec, e.code)
+		srv.WriteError(rec, e.err)
+		// The text of a failure is for the log: it can name the database and its user.
+		if msg := wantError(t, e.err.Error(), rec, e.code); (msg == e.err.Error()) == (e.code == 500) {
+			t.Errorf("%v: the client reads %q", e.err, msg)
+		}
 	}
 }
 
@@ -179,6 +211,7 @@ func TestBadWindowIsRefused(t *testing.T) {
 			"from=2026-01-02T00:00:00Z&to=2026-01-01T00:00:00Z",
 			"from=2026-01-01T00:00:00Z&to=2026-01-01T00:00:00Z",
 			"from=2026-01-01T00:00:00Z&window=soon",
+			"to=9999-12-31T23:59:59-23:59", "from=0000-01-01T00:00:00%2B23:59", "to=0000-01-02T00:00:00Z&window=48h", // no such year in JSON
 		} {
 			c.want(400, "GET", path+"?"+bad, "")
 		}

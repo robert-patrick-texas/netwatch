@@ -132,6 +132,9 @@ func checkGroup(g *domain.Group, groups []domain.Group) ([]domain.Group, error) 
 	if g.Name == "" {
 		return nil, domain.Invalidf("name is required")
 	}
+	if err := domain.CheckText("name", g.Name); err != nil {
+		return nil, err
+	}
 	if err := domain.CheckInterval(time.Duration(g.IntervalNs)); err != nil {
 		return nil, err
 	}

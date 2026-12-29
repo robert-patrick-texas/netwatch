@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
@@ -25,9 +26,12 @@ type statusError struct {
 
 func (e statusError) Unwrap() error { return e.error }
 
-// writeError sends err as JSON. An error that no rule names is a 500.
-func writeError(w http.ResponseWriter, err error) {
-	code := http.StatusInternalServerError
+// failed is the answer for an error that no rule names. Its cause can name the
+// database, its user and its address, so only the log has it.
+const failed = "the daemon failed: its log says why"
+
+// answerFor returns the HTTP status and the text that a client gets for err.
+func answerFor(err error) (code int, text string) {
 	var se statusError
 	switch {
 	case store.IsNotFound(err), errors.Is(err, store.ErrNoMonitor): // the second: deleted during its check
@@ -40,8 +44,19 @@ func writeError(w http.ResponseWriter, err error) {
 		code = http.StatusConflict
 	case errors.Is(err, schedule.ErrWaits):
 		code = http.StatusServiceUnavailable
+	default:
+		return http.StatusInternalServerError, failed
 	}
-	_ = writeJSON(w, code, map[string]string{"error": err.Error()})
+	return code, err.Error()
+}
+
+// writeError sends err as JSON.
+func (s *Server) writeError(w http.ResponseWriter, err error) {
+	code, text := answerFor(err)
+	if text == failed && !errors.Is(err, context.Canceled) { // that is a client that left
+		s.Log.Error("request failed", "err", err)
+	}
+	_ = writeJSON(w, code, map[string]string{"error": text})
 }
 
 // encode is encoding/json, but an empty list is [] and never null.
@@ -137,6 +152,9 @@ func queryWindow(r *http.Request, def time.Duration) (from, to time.Time, err er
 	}
 	if !from.Before(to) {
 		return from, to, domain.Invalidf("from must be before to")
+	}
+	if from.Year() < 0 || to.Year() > 9999 { // JSON has no such time
+		return from, to, domain.Invalidf("from and to must be in the years 0 to 9999, in UTC")
 	}
 	return from, to, nil
 }

@@ -72,6 +72,9 @@ func (a *Auther) CreateToken(ctx context.Context, name string, role domain.Role)
 	if name == "" {
 		return domain.APIToken{}, "", domain.Invalidf("name required")
 	}
+	if err := domain.CheckText("name", name); err != nil {
+		return domain.APIToken{}, "", err
+	}
 	switch role {
 	case domain.RoleViewer, domain.RoleOperator, domain.RoleAdmin:
 	default:

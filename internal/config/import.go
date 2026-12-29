@@ -98,13 +98,14 @@ func ParseDuration(s string) (time.Duration, error) {
 	return d, nil
 }
 
-// RedactDoc returns a copy with secret params redacted (for preview responses).
+// RedactDoc returns a copy with the secrets redacted (for preview responses).
 func RedactDoc(doc ImportDoc) ImportDoc {
 	out := doc
 	out.Monitors = make([]ImportMonitor, len(doc.Monitors))
 	copy(out.Monitors, doc.Monitors)
 	for i := range out.Monitors {
 		out.Monitors[i].Params = domain.RedactSecrets(out.Monitors[i].Params)
+		out.Monitors[i].Target = domain.RedactTarget(out.Monitors[i].Target)
 	}
 	return out
 }

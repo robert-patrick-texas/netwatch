@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -195,6 +196,113 @@ func TestNotifyChannelSecretsKept(t *testing.T) {
 	}
 	if !got.CreatedAt.Equal(ch.CreatedAt) {
 		t.Fatalf("created_at changed: %v -> %v", ch.CreatedAt, got.CreatedAt)
+	}
+}
+
+// TestTextThatNoDatabaseTakes gives each name a control character. PostgreSQL
+// takes no NUL, and SQLite does: both must refuse it.
+func TestTextThatNoDatabaseTakes(t *testing.T) {
+	svc, _ := setupSvc(t)
+	ctx := t.Context()
+	page := domain.StatusPage{Slug: "s", Title: "T"}
+	edited := func(edit func(*domain.StatusPage)) error {
+		sp := page
+		edit(&sp)
+		_, err := svc.UpsertStatusPage(ctx, sp)
+		return err
+	}
+	const bad = "a\x00b"
+	for what, err := range map[string]error{
+		"group":         second(svc.CreateGroup(ctx, bad, "", 0)),
+		"group tag":     second(svc.CreateGroup(ctx, "g", "", 0, bad)),
+		"host":          second(svc.AddMonitor(ctx, app.AddMonitorRequest{Name: "m", Type: domain.CheckTCP, Target: "192.0.2.1:1", HostName: bad})),
+		"channel":       second(svc.UpsertNotifyChannel(ctx, domain.NotifyChannel{Name: bad})),
+		"channel id":    second(svc.UpsertNotifyChannel(ctx, domain.NotifyChannel{ID: bad})),
+		"page id":       edited(func(sp *domain.StatusPage) { sp.ID = bad }),
+		"page slug":     edited(func(sp *domain.StatusPage) { sp.Slug = bad }),
+		"page title":    edited(func(sp *domain.StatusPage) { sp.Title = bad }),
+		"page branding": edited(func(sp *domain.StatusPage) { sp.Branding = bad }),
+		"page note":     edited(func(sp *domain.StatusPage) { sp.IncidentNote = bad }),
+	} {
+		wantInvalid(t, what, err, "holds a control character")
+	}
+	_, _, err := svc.CreateToken(ctx, bad, domain.RoleViewer)
+	wantInvalid(t, "token", err, "holds a control character")
+	if err := edited(func(sp *domain.StatusPage) { sp.IncidentNote = "two\r\n\tlines" }); err != nil {
+		t.Errorf("a note of two lines: %v", err)
+	}
+}
+
+func second[T any](_ T, err error) error { return err }
+
+// TestTimesAreNotTheClients sends a time that no list could show.
+func TestTimesAreNotTheClients(t *testing.T) {
+	svc, st := setupSvc(t)
+	clk := clock.NewFake(t0)
+	svc.Clock = clk
+	ctx := t.Context()
+	absurd := time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+	for range 2 { // a new one with an ID of the client, and an update of it
+		ch, err := svc.UpsertNotifyChannel(ctx, domain.NotifyChannel{ID: "c1", Name: "c", Type: "webhook", CreatedAt: absurd})
+		if err != nil || !ch.CreatedAt.Equal(t0) {
+			t.Errorf("channel: %v %v", ch.CreatedAt, err)
+		}
+		sp, err := svc.UpsertStatusPage(ctx, domain.StatusPage{ID: "p1", Slug: "s", Title: "T", CreatedAt: absurd, UpdatedAt: absurd})
+		if err != nil || !sp.CreatedAt.Equal(t0) || !sp.UpdatedAt.Equal(clk.Now()) {
+			t.Errorf("page: %v %v %v", sp.CreatedAt, sp.UpdatedAt, err)
+		}
+		clk.Advance(time.Hour)
+	}
+	chs, err := st.ListNotifyChannels(ctx)
+	if err != nil || len(chs) != 1 || !chs[0].CreatedAt.Equal(t0) {
+		t.Errorf("stored: %+v %v", chs, err)
+	}
+	if _, err := svc.UpsertStatusPage(ctx, domain.StatusPage{ID: "p2", Slug: "s", Title: "T"}); err == nil {
+		t.Error("two pages with one slug")
+	}
+}
+
+// countReads counts the reads of the monitor list.
+type countReads struct {
+	store.Store
+	n atomic.Int32
+}
+
+func (c *countReads) ListMonitors(ctx context.Context) ([]domain.Monitor, error) {
+	c.n.Add(1)
+	return c.Store.ListMonitors(ctx)
+}
+
+// TestManyReadersCauseOneRead loads a public page many times at once, as anyone
+// can. The reads would else hold up the checks.
+func TestManyReadersCauseOneRead(t *testing.T) {
+	svc, st := setupSvc(t)
+	m := monitor(t, svc, "web")
+	if _, err := svc.UpsertStatusPage(t.Context(), domain.StatusPage{Slug: "ops", Title: "Ops", Public: true, MonitorIDs: []domain.MonitorID{m.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	reads := &countReads{Store: st}
+	svc.Store = reads
+	began := time.Now()
+	left, leave := context.WithCancel(t.Context())
+	leave() // the first reader is gone before its answer: the others must not notice
+	_, _ = svc.RecentStatus(left)
+	var wg sync.WaitGroup
+	for range 100 {
+		wg.Go(func() {
+			if page, err := svc.PublicStatusPage(t.Context(), "ops"); err != nil || len(page.Monitors) != 1 {
+				t.Errorf("%+v %v", page, err)
+			}
+		})
+	}
+	wg.Wait()
+	if most := 1 + int32(time.Since(began)/time.Second); reads.n.Load() > most {
+		t.Fatalf("101 readers caused %d reads, want %d at most", reads.n.Load(), most)
+	}
+	before := reads.n.Load()
+	svc.StatusChanged()
+	if _, err := svc.RecentStatus(t.Context()); err != nil || reads.n.Load() != before+1 {
+		t.Fatalf("after a change: %d reads, %v; want one more than %d", reads.n.Load(), err, before)
 	}
 }
 

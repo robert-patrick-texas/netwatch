@@ -191,5 +191,12 @@ func TestCrossSiteWritesRefused(t *testing.T) {
 				t.Errorf("%s %s from %s: got %d", rt.method, rt.path, site, rec.Code)
 			}
 		}
+		// An old browser sends no Sec-Fetch-Site, but Origin. The test's Host is example.com.
+		for origin, refused := range map[string]bool{"https://example.net": true, "null": true, "https://example.com": false} {
+			rec := do(h, rt, map[string]string{"Authorization": "Bearer " + secret, "Origin": origin})
+			if (rec.Code == 403) != refused {
+				t.Errorf("%s %s with Origin %s: got %d", rt.method, rt.path, origin, rec.Code)
+			}
+		}
 	}
 }

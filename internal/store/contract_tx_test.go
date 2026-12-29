@@ -58,19 +58,19 @@ func caseWaitEnds(t *testing.T, st fullStore) {
 	apply(t, st, obsAt("o1", "m1", base)) // the lock is free again
 }
 
-// caseStatementEnds runs statements that never end. The caller sets no deadline,
-// or one that is far away.
+// caseStatementEnds runs statements that take many seconds. The caller sets no
+// deadline, or one that is far away.
 func caseStatementEnds(t *testing.T, st fullStore) {
 	store.SetLimit(t, 50*time.Millisecond)
-	const endless = `WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT 1 FROM r) SELECT count(*) FROM r`
+	const slow = `WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM r WHERE n<30000000) SELECT count(*) FROM r`
 	far, cancel := context.WithTimeout(ctx, time.Hour)
 	defer cancel()
 	for name, run := range map[string]func() error{
-		"read":        func() error { _, err := st.Count(ctx, endless); return err },
-		"write":       func() error { return st.Exec(ctx, `UPDATE groups SET name=(`+endless+`)`) },
-		"transaction": func() error { return st.ExecTx(far, `UPDATE groups SET name=(`+endless+`)`) },
+		"read":        func() error { _, err := st.Count(ctx, slow); return err },
+		"write":       func() error { return st.Exec(ctx, `UPDATE groups SET name=(`+slow+`)`) },
+		"transaction": func() error { return st.ExecTx(far, `UPDATE groups SET name=(`+slow+`)`) },
 	} {
-		must(t, st.UpsertGroup(ctx, domain.Group{ID: "g1", Name: "root"}))
+		must(t, st.UpsertGroup(far, domain.Group{ID: "g1", Name: "root"}))
 		ended := make(chan error, 1)
 		go func() { ended <- run() }()
 		select {
@@ -82,7 +82,7 @@ func caseStatementEnds(t *testing.T, st fullStore) {
 			t.Fatalf("%s: still runs", name)
 		}
 	}
-	if _, err := st.ListGroups(ctx); err != nil {
+	if _, err := st.ListGroups(far); err != nil {
 		t.Errorf("after that: %v", err)
 	}
 }

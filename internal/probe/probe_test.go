@@ -249,6 +249,46 @@ func TestHTTPBadExpectStatusIsAnError(t *testing.T) {
 	}
 }
 
+// roundTrip answers a request without a network.
+type roundTrip func(*http.Request) *http.Response
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r), nil }
+
+// TestRedirectToPlainHTTPDropsTheCredentials stays on one name. In a URL with no
+// port, only the scheme shows that the next request goes in clear text.
+func TestRedirectToPlainHTTPDropsTheCredentials(t *testing.T) {
+	for _, c := range []struct {
+		from, to string
+		keeps    bool
+	}{
+		{"https://example.com/", "http://example.com/login", false},
+		{"https://example.com/", "https://example.com/login", true},
+		{"http://example.com/", "https://example.com/login", true},
+		{"http://example.com/", "http://example.com/login", true},
+	} {
+		var got http.Header
+		p := NewHTTPProbe()
+		p.Client.Transport = roundTrip(func(r *http.Request) *http.Response {
+			resp := &http.Response{StatusCode: 200, Header: http.Header{}, Body: http.NoBody, Request: r}
+			if r.URL.String() == c.from {
+				resp.StatusCode = http.StatusTemporaryRedirect
+				resp.Header.Set("Location", c.to)
+			} else {
+				got = r.Header
+			}
+			return resp
+		})
+		obs, err := p.Check(ctxTimeout(t, 2*time.Second), domain.MonitorSpec{Target: c.from,
+			Params: map[string]string{"authorization": "Bearer secret", "header": "X-Api-Key: secret"}})
+		if err != nil || obs.Outcome != domain.OutcomeOK {
+			t.Fatalf("%s to %s: %+v %v", c.from, c.to, obs, err)
+		}
+		if kept := got.Get("Authorization") != "" && got.Get("X-Api-Key") != ""; kept != c.keeps || (!kept && len(got["Authorization"])+len(got["X-Api-Key"]) > 0) {
+			t.Errorf("%s to %s: headers %v, want the credentials kept: %v", c.from, c.to, got, c.keeps)
+		}
+	}
+}
+
 func TestHTTPRedirects(t *testing.T) {
 	type seen struct{ auth, key, cookie string }
 	var mu sync.Mutex

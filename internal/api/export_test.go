@@ -1,6 +1,19 @@
 package api
 
-var WriteError = writeError
+import (
+	"net/http"
+	"testing"
+	"time"
+)
+
+var LimitBody = limitBody
+
+// SetBodyTimeout changes the limit of a request body for one test.
+func SetBodyTimeout(t *testing.T, d time.Duration) {
+	old := bodyTimeout
+	bodyTimeout = d
+	t.Cleanup(func() { bodyTimeout = old })
+}
 
 // Patterns lists the ServeMux pattern of each route, for the tests that must
 // cover every one.
@@ -11,3 +24,5 @@ func (s *Server) Patterns() []string {
 	}
 	return out
 }
+
+func (s *Server) WriteError(w http.ResponseWriter, err error) { s.writeError(w, err) }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"netwatch/internal/avail"
@@ -30,6 +31,8 @@ type Service struct {
 	// mu lets one change of the monitors and groups run at a time: what an edit
 	// read and checked must still hold when it writes.
 	mu sync.Mutex
+
+	recent recentStatus
 }
 
 func (s *Service) now() time.Time {
@@ -130,7 +133,7 @@ func (s *Service) ListStatus(ctx context.Context) ([]StatusRow, error) {
 		}
 		last := latest[m.ID]
 		row := StatusRow{
-			MonitorID: m.ID, Name: m.Name, Type: m.Type, Target: targets[m.EndpointID],
+			MonitorID: m.ID, Name: m.Name, Type: m.Type, Target: domain.RedactTarget(targets[m.EndpointID]),
 			State: st.State, LastOutcome: st.LastOutcome, LastAt: st.LastAt,
 			Interval: ev.Interval, IntervalSource: ev.Source,
 			Paused: m.Paused, Maintenance: m.MaintenanceUntil != nil && m.MaintenanceUntil.After(now),
@@ -152,6 +155,42 @@ func (s *Service) ListStatus(ctx context.Context) ([]StatusRow, error) {
 	}
 	return rows, nil
 }
+
+// statusAge is how old the rows of RecentStatus can be. The live stream sends
+// them every 2 seconds.
+const statusAge = time.Second
+
+// recentStatus holds the last answer of ListStatus.
+type recentStatus struct {
+	changes atomic.Int64 // counts the calls of StatusChanged
+
+	mu   sync.Mutex // one read at a time
+	seen int64      // changes, at the start of the read
+	at   time.Time
+	rows []StatusRow
+	err  error
+}
+
+// RecentStatus is ListStatus for the readers that can be many: the live streams,
+// and the public pages, which anyone can load. All of them together cause one
+// read of the database a second at most. Nobody may change the rows.
+func (s *Service) RecentStatus(ctx context.Context) ([]StatusRow, error) {
+	c := &s.recent
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if n := c.changes.Load(); c.at.IsZero() || c.seen != n || time.Since(c.at) >= statusAge {
+		// The answer is for the others too, so it does not end with this reader.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		c.rows, c.err = s.ListStatus(ctx)
+		c.seen, c.at = n, time.Now()
+	}
+	return c.rows, c.err
+}
+
+// StatusChanged makes the next RecentStatus read the database. Else a user could
+// see the state from before a change just made.
+func (s *Service) StatusChanged() { s.recent.changes.Add(1) }
 
 // checksBefore is how many checks Availability first reads before a report's
 // window, to find the state at its start.

@@ -9,7 +9,7 @@ needs, and a route with no access test fails the tests.
 | **List status** · **CLI:** `status` · **Web UI:** live SSE + table · **TUI:** yes<br>**HTTP API:** `GET /api/v1/status` (or `GET /api/v1/monitors`)<br>**Notes:** TUI: `/` filters by name or target. Each row has the monitor's `group`, its `tags` with those of its groups, and `recent`: the outcomes of its last 30 checks, oldest first |
 | **Add monitor** · **CLI:** `add` · **Web UI:** form · **TUI:** —<br>**HTTP API:** `POST /api/v1/monitors`<br>**Notes:** types: http/icmp/tcp/tls/dns/ssh; `interval` and `timeout` in nanoseconds. What is left out gets its default |
 | **Show settings** · **CLI:** `show` · **Web UI:** monitor page · **TUI:** —<br>**HTTP API:** `GET /api/v1/monitors/:id/config`<br>**Notes:** `interval` 0 is the group's, `timeout` 0 is the default; secrets read `***` |
-| **Edit monitor** · **CLI:** `edit` · **Web UI:** form · **TUI:** —<br>**HTTP API:** `PATCH /api/v1/monitors/:id`<br>**Notes:** only the fields sent change, from the next check on. `params` replaces every parameter, and `***` keeps the stored value; the CLI changes only the parameters given. The type cannot change |
+| **Edit monitor** · **CLI:** `edit` · **Web UI:** form · **TUI:** —<br>**HTTP API:** `PATCH /api/v1/monitors/:id`<br>**Notes:** only the fields sent change, from the next check on. `params` replaces every parameter, and `***` keeps the stored value; the CLI changes only the parameters given. The type cannot change. When the target moves to another server, the secrets must be entered again: see "Secrets" |
 | **Delete monitor** · **CLI:** `delete --yes` · **Web UI:** yes · **TUI:** —<br>**HTTP API:** `DELETE /api/v1/monitors/:id`<br>**Notes:** its history, incidents and waiting notifications go too, and no channel is told. Without `--yes`, the CLI says what would go and exits with 2 |
 | **Check now** · **CLI:** `check` · **Web UI:** yes, and after add · **TUI:** —<br>**HTTP API:** `POST /api/v1/monitors/:id/check`<br>**Notes:** the check goes on when the client leaves, and its result counts |
 | **History** · **CLI:** `history` · **Web UI:** monitor page · **TUI:** —<br>**HTTP API:** `GET /api/v1/monitors/:id`<br>**Notes:** the newest 50 observations; `?limit=` from 1 to 1000 |
@@ -23,7 +23,7 @@ needs, and a route with no access test fails the tests.
 | **Delete group** · **CLI:** `group delete` · **Web UI:** yes · **TUI:** —<br>**HTTP API:** `DELETE /api/v1/groups/:id`<br>**Notes:** 409 while it holds a monitor or a group, and for the root group |
 | **Tokens** · **CLI:** `token create` · **Web UI:** — · **TUI:** —<br>**HTTP API:** `GET/POST /api/v1/tokens`, `POST /api/v1/tokens/:id/revoke`<br>**Notes:** Admin; secret once |
 | **Import** · **CLI:** `import` · **Web UI:** — · **TUI:** —<br>**HTTP API:** `POST /api/v1/import`<br>**Notes:** YAML/JSON, at most 2 MiB; `?preview=1` gives the same results and changes nothing. The CLI prints a line for each row, or the whole answer with `--json`. See "Import" |
-| **Notify channels** · **CLI:** — · **Web UI:** — · **TUI:** —<br>**HTTP API:** `GET/POST /api/v1/notify/channels`<br>**Notes:** Secrets redacted on read; POST with an `id` updates, and `***` keeps the stored secret |
+| **Notify channels** · **CLI:** — · **Web UI:** — · **TUI:** —<br>**HTTP API:** `GET/POST /api/v1/notify/channels`<br>**Notes:** Secrets redacted on read, the ntfy topic too; POST with an `id` updates, and `***` keeps the stored secret |
 | **Status pages** · **CLI:** `status-page create` · **Web UI:** `/status/:slug` · **TUI:** —<br>**HTTP API:** `GET/POST /api/v1/status-pages`, `DELETE /api/v1/status-pages/:id`<br>**Notes:** public JSON: `GET /api/v1/public/status/:slug`; a paused monitor shows as `unknown` |
 | **Live stream** · **CLI:** — · **Web UI:** yes · **TUI:** —<br>**HTTP API:** `GET /api/v1/events` SSE<br>**Notes:** snapshot + update + stale events. It ends when its token is revoked |
 | **Who am I** · **CLI:** — · **Web UI:** the sign-in form · **TUI:** —<br>**HTTP API:** `GET /api/v1/me`<br>**Notes:** the role of the caller: `{"role":"viewer"}` |
@@ -38,10 +38,22 @@ Add, edit and import use the same rules, so a value that one refuses, all refuse
 - **Interval:** 10s, 30s, 1m, 5m, 10m or 15m, or 0 to take the group's.
 - **Timeout:** from 1ms to the interval, or 0 for the default. The interval of a group cannot go
   below the timeout of a monitor that takes it.
-- **Target:** an `http` target is an http or https URL, and a `tcp` target has a host and a port.
+- **Target:** an `http` target is an http or https URL with no user name or password in it, and a
+  `tcp` target has a host and a port.
 - **`spread_n`, `fail_threshold`, `recover_threshold`:** from 1 to 1000. 0 is the default.
 - **`ip_family`:** `any`, `ipv4` or `ipv6`.
 - **Tags:** no tag holds a comma. Empty and repeated tags are dropped.
+- **Names, targets and tags** hold no control character.
+
+## Secrets
+
+- **Secret parameters read `***`,** for every role: `authorization`, `header`, `body`, and names
+  that hold `token`, `password`, `secret` or `api_key`.
+- **A secret stays with its server.** An edit that moves an `http` target to another scheme, host
+  or port gets 400 while the monitor keeps a secret. Send the secret parameters again, or leave
+  them out of `params`. A new path on the same server keeps them.
+- **Everyone with a token sees the target,** its query too. Put no key in it: use `authorization`
+  or `header`. A target with a sign-in from 0.1.0 keeps working and shows as `http://***@host/`.
 
 ## Import
 
@@ -72,7 +84,8 @@ row, the row is an error and nothing goes: delete the right one by its ID.
   maintenance.
 - **admin:** also tokens, import, notify channel writes and status page writes.
 
-A browser write from another site (`Sec-Fetch-Site: cross-site`) gets 403.
+A browser write from another site gets 403. The daemon reads `Sec-Fetch-Site`. A browser that does
+not send it, as over plain HTTP, sends `Origin`, which must have the host and port of `Host`.
 
 ## Errors and lists
 
@@ -86,7 +99,7 @@ An error is JSON, `{"error": "..."}`, with one of these codes:
 | 404 | No such path, monitor, group, token or public status page |
 | 405 | The path has no such method; `Allow` names the ones it has |
 | 409 | A check of this monitor is already running, or the group to delete is in use or is the root group |
-| 500 | The daemon failed, for example because the database did not answer |
+| 500 | The daemon failed, for example because the database did not answer. The daemon's log has the cause |
 | 503 | Check now: the check is done, but its result still waits in the spool |
 
 An empty list is `[]`, never `null`.

@@ -40,7 +40,7 @@ Each monitor has a type, a target and optional string parameters.
 | dns | name to look up | `qtype`: A (default), AAAA, ANY (A and AAAA), CNAME, TXT; other types are an error. `server` (`host[:port]`, 53; else the system resolver). `expect`: an IP (exact) or an answer (any case) |
 | icmp | host or IPv4 address | none |
 
-- **http:** names itself `netwatch/<version>` in `User-Agent`; the `header` parameter can set another name. Follows up to 5 redirects. On a redirect to another host or port, it drops `Authorization`, `Cookie` and the `header` parameter.
+- **http:** names itself `netwatch/<version>` in `User-Agent`; the `header` parameter can set another name. Follows up to 5 redirects. On a redirect to another host or port, or from https to http, it drops `Authorization`, `Cookie` and the `header` parameter.
 - **tls:** `degraded` when the leaf certificate expires in fewer than `warn_days`; `fail` when it has expired. Only the leaf certificate's date is checked.
 - **ssh:** the first line from the server must start with `SSH-`, and end within 1,024 bytes. The probe does not log in.
 - **icmp:** IPv4 echo only; an IPv6 target is an error. It needs the unprivileged ping socket (the daemon's group inside `net.ipv4.ping_group_range`) or `CAP_NET_RAW`. Without either, the check is a collector error, which does not change the monitor's state.

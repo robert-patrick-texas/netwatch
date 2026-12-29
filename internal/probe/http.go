@@ -37,13 +37,13 @@ func NewHTTPProbe() *HTTPProbe {
 func userAgent() string { return buildinfo.Name + "/" + buildinfo.Version }
 
 // checkRedirect follows at most 5 redirects. On a redirect to another host
-// (or port) it drops the credentials: Authorization, Cookie and the monitor's
-// custom header, which may hold an API key.
+// (or port), or from https to http, it drops the credentials: Authorization,
+// Cookie and the monitor's custom header, which may hold an API key.
 func checkRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 5 {
 		return fmt.Errorf("too many redirects")
 	}
-	if len(via) > 0 && via[0].URL.Host != req.URL.Host {
+	if len(via) > 0 && (via[0].URL.Host != req.URL.Host || (via[0].URL.Scheme == "https" && req.URL.Scheme != "https")) {
 		req.Header.Del("Authorization")
 		req.Header.Del("Cookie")
 		if name, ok := req.Context().Value(headerKey{}).(string); ok && name != "" {

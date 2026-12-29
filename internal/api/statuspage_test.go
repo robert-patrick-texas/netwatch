@@ -75,6 +75,14 @@ func TestPublicPageShowsEachState(t *testing.T) {
 		t.Errorf("public JSON: %s", out)
 	}
 	c.want(200, "GET", "/status/ops/", "")
+
+	// The page shares its rows with other readers, but a change shows at once.
+	for i, id := range ids[:3] {
+		c.want(200, "POST", "/api/v1/monitors/"+string(id)+"/pause", "")
+		if out := c.want(200, "GET", "/api/v1/public/status/ops", ""); strings.Count(out, `"unknown"`) != 3+i {
+			t.Errorf("after pause %d: %s", i+1, out)
+		}
+	}
 }
 
 // TestPublicPageHidesStoreErrors checks that a store failure is not "not found",

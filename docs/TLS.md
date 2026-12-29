@@ -65,6 +65,8 @@ connections to a name, and each open netwatch page holds one for the live stream
   `localStorage` and sends it in the `Authorization` header, never in an address, so it
   does not reach the proxy's access log. Every page of the same name, under any path, can
   read `localStorage`: give netwatch a name of its own when you do not trust the others.
+- **On another port than 443,** pass the port on: `proxy_set_header Host $http_host;`. Without it,
+  the daemon can take a write from a browser for one from another site, and answers 403.
 - With `--trusted-proxies`, the daemon takes the client address from `X-Forwarded-For`: the
   first address from the right that is not a trusted proxy.
 - Loopback bootstrap (admin with no token) never applies to a request that carries
@@ -75,6 +77,9 @@ connections to a name, and each open netwatch page holds one for the live stream
 - Public status pages work under the path too: `https://example.com/netwatch/status/ops`.
 
 ## Without a proxy
+
+The daemon drops a client that takes more than 10 seconds for its headers or 30 seconds for its
+body, and a connection that is idle for 2 minutes.
 
 ```bash
 netwatch daemon --tls-self-signed --http 0.0.0.0:8443 --require-auth

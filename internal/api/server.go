@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"netwatch/internal/auth"
 	"netwatch/internal/domain"
 	"netwatch/internal/notify"
+	"netwatch/internal/store"
 	"netwatch/internal/web"
 )
 
@@ -21,6 +23,7 @@ type Server struct {
 	Auth      *auth.Auther
 	Notifiers *notify.Registry
 	Mux       *http.ServeMux
+	Log       *slog.Logger
 	// SSEInterval is the time between SSE update events (default 2s).
 	SSEInterval time.Duration
 	// EndStreams ends every open SSE stream. Call it before the HTTP server's
@@ -30,7 +33,7 @@ type Server struct {
 }
 
 func New(svc *app.Service) *Server {
-	s := &Server{Svc: svc, Mux: http.NewServeMux(), SSEInterval: 2 * time.Second}
+	s := &Server{Svc: svc, Mux: http.NewServeMux(), Log: slog.Default(), SSEInterval: 2 * time.Second}
 	s.streams, s.EndStreams = context.WithCancel(context.Background())
 	s.Auth = svc.Auther()
 	s.Notifiers = notify.NewRegistry(
@@ -103,7 +106,7 @@ func (s *Server) routes() []route {
 func (s *Server) mount() {
 	methods := map[string][]string{}
 	for _, rt := range s.routes() {
-		s.Mux.HandleFunc(rt.pattern, guard(rt.need, rt.handle))
+		s.Mux.HandleFunc(rt.pattern, s.guard(rt.need, rt.handle))
 		method, path, _ := strings.Cut(rt.pattern, " ")
 		if method == http.MethodGet {
 			method = "GET, HEAD" // a GET pattern serves HEAD too
@@ -115,11 +118,11 @@ func (s *Server) mount() {
 	for path, allowed := range methods {
 		s.Mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Allow", strings.Join(allowed, ", "))
-			writeError(w, statusError{errors.New("method not allowed"), http.StatusMethodNotAllowed})
+			s.writeError(w, statusError{errors.New("method not allowed"), http.StatusMethodNotAllowed})
 		})
 	}
 	s.Mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, statusError{errors.New("no such API path"), http.StatusNotFound})
+		s.writeError(w, statusError{errors.New("no such API path"), http.StatusNotFound})
 	})
 	static, err := fs.Sub(web.Assets, "static")
 	if err == nil {
@@ -127,38 +130,51 @@ func (s *Server) mount() {
 	}
 }
 
-// guard is the one place that checks the role, refuses a write from another
-// site, and sends a handler's error.
-func guard(need func(domain.Role) bool, handle handler) http.HandlerFunc {
+// crossOrigin refuses a write that a browser sends for a page of another site. It
+// reads Sec-Fetch-Site, or Origin from a browser that does not send that.
+var crossOrigin http.CrossOriginProtection
+
+// guard is the one place that checks the role and the names in the path, refuses
+// a write from another site, and sends a handler's error.
+func (s *Server) guard(need func(domain.Role) bool, handle handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var err error
 		switch {
 		case !need(auth.RoleFrom(r.Context())):
 			err = statusError{errors.New("forbidden"), http.StatusForbidden}
-		case crossSiteWrite(r):
+		case crossOrigin.Check(r) != nil:
 			err = statusError{errors.New("cross-site writes refused"), http.StatusForbidden}
+		case domain.CheckText("id", r.PathValue("id")+r.PathValue("slug")) != nil:
+			err = store.ErrNotFound // nothing has such a name, and PostgreSQL would refuse the question
 		default:
 			err = handle(w, r)
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				s.Svc.StatusChanged()
+			}
 		}
 		if err != nil {
-			writeError(w, err)
+			s.writeError(w, err)
 		}
 	}
-}
-
-// crossSiteWrite reports a write that a browser sent for a page of another site.
-// Only browsers send Sec-Fetch-Site.
-func crossSiteWrite(r *http.Request) bool {
-	if r.Method == http.MethodGet || r.Method == http.MethodHead {
-		return false
-	}
-	site := r.Header.Get("Sec-Fetch-Site")
-	return site != "" && site != "same-origin" && site != "none"
 }
 
 // Handler returns the mux behind auth and security headers.
 func (s *Server) Handler() http.Handler {
-	return securityHeaders(s.Auth.Middleware(s.Mux))
+	return securityHeaders(limitBody(s.Auth.Middleware(s.Mux)))
+}
+
+// bodyTimeout is how long a client may take to send the body of its request.
+// Without a limit, a client with no token can hold a connection for good: the
+// server waits for the rest of the body before it answers 401.
+var bodyTimeout = 30 * time.Second
+
+func limitBody(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil && r.Body != http.NoBody {
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(bodyTimeout)) // the server takes it off after the body
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // contentSecurityPolicy allows only this origin. Public status pages carry an
