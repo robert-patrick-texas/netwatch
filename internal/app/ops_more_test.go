@@ -455,50 +455,6 @@ func TestAvailabilityBucketsRetention(t *testing.T) {
 	}
 }
 
-// opsless hides the ops methods, as a store without them would.
-type opsless struct{ store.Store }
-
-func TestServiceWithoutOpsStore(t *testing.T) {
-	base, _ := setupSvc(t)
-	svc := &app.Service{Store: opsless{base.Store}}
-	ctx := context.Background()
-	if svc.Auther() != nil {
-		t.Fatal("Auther without a token store")
-	}
-	if _, _, err := svc.CreateToken(ctx, "x", domain.RoleAdmin); err == nil {
-		t.Fatal("CreateToken")
-	}
-	checks := []error{
-		func() error { _, err := svc.ListTokens(ctx); return err }(),
-		svc.RevokeToken(ctx, "x"),
-		svc.DrainOutbox(ctx, reg()),
-		func() error { _, err := svc.UpsertNotifyChannel(ctx, domain.NotifyChannel{}); return err }(),
-		func() error { _, err := svc.ListNotifyChannels(ctx); return err }(),
-		func() error { _, err := svc.UpsertStatusPage(ctx, domain.StatusPage{}); return err }(),
-		func() error { _, err := svc.ListStatusPages(ctx); return err }(),
-		svc.DeleteStatusPage(ctx, "x"),
-		func() error { _, err := svc.PublicStatusPage(ctx, "x"); return err }(),
-		func() error { _, err := svc.ListIncidents(ctx, "x", 1); return err }(),
-		func() error { _, err := svc.ExpireMaintenance(ctx); return err }(),
-		func() error { _, err := svc.Buckets(ctx, "x", "", time.Time{}, time.Time{}); return err }(),
-		func() error { _, err := svc.CheckNow(ctx, "x"); return err }(),
-	}
-	for i, err := range checks {
-		if err == nil {
-			t.Errorf("call %d: want an error without ops support", i)
-		}
-	}
-	if err := svc.HandleStateChange(ctx, domain.Monitor{}, domain.StateHealthy, domain.StateDown, ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.RunRetention(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.EnsureRoot(ctx); err != nil {
-		t.Fatalf("EnsureRoot through the generic path: %v", err)
-	}
-}
-
 // failingOutbox refuses every enqueue.
 type failingOutbox struct{ *store.SQLite }
 

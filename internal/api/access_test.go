@@ -7,11 +7,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"netwatch/internal/api"
 	"netwatch/internal/app"
 	"netwatch/internal/auth"
 	"netwatch/internal/domain"
-	"netwatch/internal/store"
 )
 
 type route struct {
@@ -157,27 +155,5 @@ func TestCrossSiteWritesRefused(t *testing.T) {
 		if rec.Code == 403 {
 			t.Errorf("%s %s same-origin refused", rt.method, rt.path)
 		}
-	}
-}
-
-// opsless hides the token store, as a store without ops support would.
-type opsless struct{ store.Store }
-
-func TestNoTokenStoreFailsClosed(t *testing.T) {
-	_, svc, _ := setupAPI(t)
-	plain := &app.Service{Store: opsless{svc.Store}}
-	h := api.New(plain).Handler()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/status", nil)
-	req.RemoteAddr = "127.0.0.1:40000"
-	req.Host = "127.0.0.1:19850"
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != 401 {
-		t.Fatalf("no token store: /api/v1/status must refuse, got %d", rec.Code)
-	}
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/health", nil))
-	if rec.Code != 200 {
-		t.Fatalf("health: %d", rec.Code)
 	}
 }

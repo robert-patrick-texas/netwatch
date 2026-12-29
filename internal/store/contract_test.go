@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	"netwatch/internal/clock"
 	"netwatch/internal/domain"
 	"netwatch/internal/rollup"
 	"netwatch/internal/store"
@@ -30,38 +31,12 @@ import (
 // has ICU, so a query that sorts text by the database collation fails here.
 // The run drops the database at the end.
 
+// fullStore is a store.Store with the helpers of export_test.go.
 type fullStore interface {
 	store.Store
-	MergeRollup(context.Context, domain.LatencyBucket) error
-	ApplyObservationRollup(context.Context, domain.Observation, domain.LatencyBucket) (bool, error)
-	PutRollup(context.Context, domain.LatencyBucket) error
-	ListBuckets(context.Context, domain.MonitorID, domain.BucketKind, time.Time, time.Time) ([]domain.LatencyBucket, error)
-	PurgeRetention(context.Context, time.Time) error
-	Compact15m(context.Context, domain.MonitorID, time.Time) error
-	EnsureRootGroup(context.Context) (domain.GroupID, error)
-	ListTokens(context.Context) ([]domain.APIToken, error)
-	PutToken(context.Context, domain.APIToken) error
-	GetTokenByHash(context.Context, string) (domain.APIToken, error)
-	RevokeToken(context.Context, string) error
-	TouchToken(context.Context, string, time.Time) error
-	OpenIncident(context.Context, domain.Incident) error
-	ResolveIncident(context.Context, string, time.Time) error
-	ListOpenIncidents(context.Context) ([]domain.Incident, error)
-	ListIncidents(context.Context, domain.MonitorID, int) ([]domain.Incident, error)
-	FindOpenIncident(context.Context, domain.MonitorID) (domain.Incident, error)
-	UpsertNotifyChannel(context.Context, domain.NotifyChannel) error
-	ListNotifyChannels(context.Context) ([]domain.NotifyChannel, error)
-	GetNotifyChannel(context.Context, string) (domain.NotifyChannel, error)
-	EnqueueOutbox(context.Context, domain.NotifyOutboxItem) error
-	ListDueOutbox(context.Context, time.Time, int) ([]domain.NotifyOutboxItem, error)
-	MarkOutboxDelivered(context.Context, string, time.Time) error
-	MarkOutboxRetry(context.Context, string, int, time.Time, string) error
-	MarkOutboxDeadLetter(context.Context, string, time.Time, string) error
-	UpsertStatusPage(context.Context, domain.StatusPage) error
-	GetStatusPageBySlug(context.Context, string) (domain.StatusPage, error)
-	ListStatusPages(context.Context) ([]domain.StatusPage, error)
-	DeleteStatusPage(context.Context, string) error
-	ClearExpiredMaintenance(context.Context, time.Time) ([]domain.MonitorID, error)
+	Exec(ctx context.Context, q string, args ...any) error
+	Count(ctx context.Context, q string, args ...any) (int, error)
+	SetClock(c clock.Clock)
 }
 
 var (
@@ -75,7 +50,7 @@ type backend struct {
 }
 
 var allTables = "hosts, endpoints, groups, monitors, observations, alert_state, latency_buckets, " +
-	"api_tokens, incidents, notify_channels, notify_outbox, status_pages"
+	"api_tokens, incidents, notify_channels, notify_outbox, status_pages, monitor_exclusions"
 
 func backends(t *testing.T) []backend {
 	sqlite := backend{"sqlite", func(t *testing.T) fullStore {
@@ -100,7 +75,7 @@ func backends(t *testing.T) []backend {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = p.Close() })
-		if err := p.ExecSQL(context.Background(), "TRUNCATE "+allTables); err != nil {
+		if err := p.Exec(ctx, "TRUNCATE "+allTables); err != nil {
 			t.Fatal(err)
 		}
 		return p
@@ -132,7 +107,9 @@ func pgTestDatabase(t *testing.T, dsn string) string {
 		}
 	}
 	t.Cleanup(func() {
-		if _, err := admin.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)"); err != nil {
+		// Every store is closed by now. WITH (FORCE) fails when an autovacuum
+		// worker is in the database: the role may not stop it. A plain DROP waits.
+		if _, err := admin.Exec("DROP DATABASE IF EXISTS " + name); err != nil {
 			t.Errorf("drop %s: %v", name, err)
 		}
 	})
@@ -167,6 +144,16 @@ func TestBackendContract(t *testing.T) {
 		{"outbox", caseOutbox},
 		{"status_pages", caseStatusPages},
 		{"root_group_and_migrate", caseRootGroupMigrate},
+		{"update_monitor", caseUpdateMonitor},
+		{"delete_monitor", caseDeleteMonitor},
+		{"delete_monitor_during_checks", caseDeleteDuringChecks},
+		{"page_edit_during_delete", casePageEditDuringDelete},
+		{"delete_group", caseDeleteGroup},
+		{"no_monitor_no_rows", caseNoMonitor},
+		{"pause_history", casePauseHistory},
+		{"maintenance_history", caseMaintenanceHistory},
+		{"list_exclusions", caseListExclusions},
+		{"observations_between", caseObservationsBetween},
 	}
 	for _, b := range backends(t) {
 		for _, c := range cases {
@@ -313,11 +300,11 @@ func casePauseMaintenance(t *testing.T, st fullStore) {
 	if m, _ := st.GetMonitor(ctx, "m1"); m.Paused {
 		t.Error("SetPaused(false) did not resume")
 	}
-	if err := st.SetPaused(ctx, "nope", true); err == nil {
-		t.Error("SetPaused on a missing monitor: want an error")
+	if err := st.SetPaused(ctx, "nope", true); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("SetPaused on a missing monitor: %v, want ErrNotFound", err)
 	}
-	if err := st.SetMaintenance(ctx, "nope", nil); err == nil {
-		t.Error("SetMaintenance on a missing monitor: want an error")
+	if err := st.SetMaintenance(ctx, "nope", nil); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("SetMaintenance on a missing monitor: %v, want ErrNotFound", err)
 	}
 	// m1 ends on a whole second; "now" is half a second later in the same second.
 	must(t, st.SetMaintenance(ctx, "m1", ptr(base.In(zone))))
@@ -366,6 +353,8 @@ func obsIDs(list []domain.Observation) []string {
 }
 
 func caseObservations(t *testing.T, st fullStore) {
+	seedMonitor(t, st, "m1")
+	seedMonitor(t, st, "m2")
 	full := domain.Observation{
 		ID: "o1", MonitorID: "m1", ScheduledAt: base.In(zone), StartedAt: base.In(zone).Add(time.Millisecond),
 		FinishedAt: base.In(zone), ElapsedNs: 12345, Outcome: domain.OutcomeTimeout, Message: "timeout after 1s",
@@ -413,6 +402,7 @@ func caseObservations(t *testing.T, st fullStore) {
 }
 
 func caseObservationDefaultLimit(t *testing.T, st fullStore) {
+	seedMonitor(t, st, "m1")
 	for i := 0; i < 51; i++ {
 		must(t, st.ApplyObservation(ctx, obsAt(string(rune('A'+i/26))+string(rune('a'+i%26)), "m1", base.Add(time.Duration(i)*time.Second))))
 	}
@@ -430,6 +420,7 @@ func caseAlertState(t *testing.T, st fullStore) {
 	if got.MonitorID != "m1" || got.State != domain.StateUnknown {
 		t.Errorf("missing state = %+v, want unknown", got)
 	}
+	seedMonitor(t, st, "m1")
 	in := domain.AlertState{MonitorID: "m1", State: domain.StateDown, ConsecutiveFail: 3, ConsecutiveOK: 0,
 		LastOutcome: domain.OutcomeTimeout, LastAt: base.In(zone).Add(time.Microsecond), UpdatedAt: base}
 	must(t, st.PutAlertState(ctx, in))
@@ -495,13 +486,14 @@ func caseBuckets(t *testing.T, st fullStore) {
 }
 
 func caseRetention(t *testing.T, st fullStore) {
+	seedMonitor(t, st, "m1")
 	now := base.Add(123 * time.Millisecond)
 	rawCut := now.Add(-domain.RawRetention)
 	must(t, st.ApplyObservation(ctx, obsAt("keep", "m1", rawCut)))
 	must(t, st.ApplyObservation(ctx, obsAt("drop", "m1", rawCut.Add(-time.Microsecond))))
 	put := func(kind domain.BucketKind, start time.Time) {
 		t.Helper()
-		must(t, st.PutRollup(ctx, domain.LatencyBucket{MonitorID: "m1", Kind: kind, Start: start, End: start.Add(time.Minute), Sent: 1, SampleCount: 1}))
+		must(t, st.MergeRollup(ctx, domain.LatencyBucket{MonitorID: "m1", Kind: kind, Start: start, End: start.Add(time.Minute), Sent: 1, SampleCount: 1}))
 	}
 	cut1, _ := rollup.Align1m(now.Add(-domain.Bucket1mRetain))
 	put(domain.Bucket1m, cut1.Add(time.Minute))
@@ -510,7 +502,20 @@ func caseRetention(t *testing.T, st fullStore) {
 	put(domain.Bucket15m, cut15.Add(15*time.Minute))
 	put(domain.Bucket15m, cut15)
 	put(domain.Bucket15m, now.Add(-31*24*time.Hour).Truncate(15*time.Minute))
+	// An exclusion goes when it ended before the longest history kept.
+	longest := now.Add(-domain.Bucket15mRetain)
+	clk := clock.NewFake(longest.Add(-2 * time.Hour))
+	st.SetClock(clk)
+	must(t, st.SetMaintenance(ctx, "m1", ptr(longest.Add(-time.Hour))))
+	clk.Set(longest.Add(-time.Minute))
+	must(t, st.SetMaintenance(ctx, "m1", ptr(longest.Add(time.Second))))
+	must(t, st.SetPaused(ctx, "m1", true))
 	must(t, st.PurgeRetention(ctx, now))
+	left, err := st.ListExclusions(ctx, "m1", longest.Add(-24*time.Hour), now)
+	must(t, err)
+	if len(left) != 2 || left[0].Kind != domain.ExclusionMaintenance || !left[0].End.Equal(longest.Add(time.Second)) || left[1].End != nil {
+		t.Errorf("exclusions after purge = %+v, want the second maintenance and the open pause", left)
+	}
 
 	list, err := st.ListObservations(ctx, "m1", 10)
 	must(t, err)
@@ -613,6 +618,7 @@ func casePurgeAfterLongDowntime(t *testing.T, st fullStore) {
 
 // A replayed observation must not count twice in the rollups.
 func caseApplyObservationRollupOnce(t *testing.T, st fullStore) {
+	seedMonitor(t, st, "m1")
 	o := obsAt("o1", "m1", base.Add(10*time.Second))
 	o.RTTsNs = []int64{2_000_000}
 	s, e := rollup.Align1m(o.FinishedAt)
@@ -684,8 +690,8 @@ func caseTokens(t *testing.T, st fullStore) {
 	if err := st.RevokeToken(ctx, "t1"); err == nil {
 		t.Error("second revoke: want an error")
 	}
-	if err := st.RevokeToken(ctx, "nope"); err == nil {
-		t.Error("revoke of a missing token: want an error")
+	if err := st.RevokeToken(ctx, "nope"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("revoke of a missing token: %v, want ErrNotFound", err)
 	}
 	if _, err := st.GetTokenByHash(ctx, "nope"); !errors.Is(err, sql.ErrNoRows) {
 		t.Errorf("missing hash err = %v, want sql.ErrNoRows", err)
@@ -696,6 +702,8 @@ func caseTokens(t *testing.T, st fullStore) {
 }
 
 func caseIncidents(t *testing.T, st fullStore) {
+	seedMonitor(t, st, "m1")
+	seedMonitor(t, st, "m2")
 	open := func(id string, mon domain.MonitorID, at time.Time) {
 		t.Helper()
 		must(t, st.OpenIncident(ctx, domain.Incident{ID: id, MonitorID: mon, OpenedAt: at, State: domain.StateDown, Message: "down", DedupKey: "k-" + id}))
@@ -788,7 +796,7 @@ func caseOutbox(t *testing.T, st fullStore) {
 	enq("e", base.Add(-time.Second), nil)
 	must(t, st.MarkOutboxDeadLetter(ctx, "e", base, "gave up"))
 	// The dead letter counts as the last attempt.
-	if n, err := store.OutboxAttempts(ctx, st, "e"); err != nil || n != 1 {
+	if n, err := st.Count(ctx, `SELECT attempts FROM notify_outbox WHERE id='e'`); err != nil || n != 1 {
 		t.Errorf("attempts after dead letter = %d, %v; want 1", n, err)
 	}
 	due := func(now time.Time) []string {

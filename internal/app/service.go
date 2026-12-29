@@ -79,22 +79,7 @@ type BucketView struct {
 }
 
 func (s *Service) EnsureRoot(ctx context.Context) (domain.GroupID, error) {
-	switch st := s.Store.(type) {
-	case *store.SQLite:
-		return st.EnsureRootGroup(ctx)
-	case *store.Postgres:
-		return st.EnsureRootGroup(ctx)
-	}
-	groups, err := s.Store.ListGroups(ctx)
-	if err != nil {
-		return "", err
-	}
-	for _, g := range groups {
-		if g.Name == "root" {
-			return g.ID, nil
-		}
-	}
-	return "", fmt.Errorf("no root group")
+	return s.Store.EnsureRootGroup(ctx)
 }
 
 // checkAddMonitor checks the fields AddMonitor needs, before anything is stored.
@@ -286,16 +271,10 @@ func (s *Service) Availability(ctx context.Context, id domain.MonitorID, from, t
 
 // Buckets returns latency rollups with percentiles for a monitor.
 func (s *Service) Buckets(ctx context.Context, id domain.MonitorID, kind domain.BucketKind, from, to time.Time) ([]BucketView, error) {
-	rs, ok := s.Store.(interface {
-		ListBuckets(context.Context, domain.MonitorID, domain.BucketKind, time.Time, time.Time) ([]domain.LatencyBucket, error)
-	})
-	if !ok {
-		return nil, fmt.Errorf("store does not support rollups")
-	}
 	if kind == "" {
 		kind = domain.Bucket1m
 	}
-	buckets, err := rs.ListBuckets(ctx, id, kind, from, to)
+	buckets, err := s.Store.ListBuckets(ctx, id, kind, from, to)
 	if err != nil {
 		return nil, err
 	}
@@ -316,16 +295,7 @@ func (s *Service) Buckets(ctx context.Context, id domain.MonitorID, kind domain.
 // RunRetention purges old raw/rollup data and compacts recent 1m → 15m buckets.
 func (s *Service) RunRetention(ctx context.Context) error {
 	now := time.Now().UTC()
-	type purger interface {
-		PurgeRetention(context.Context, time.Time) error
-		Compact15m(context.Context, domain.MonitorID, time.Time) error
-		ListBuckets(context.Context, domain.MonitorID, domain.BucketKind, time.Time, time.Time) ([]domain.LatencyBucket, error)
-	}
-	p, ok := s.Store.(purger)
-	if !ok {
-		return nil
-	}
-	if err := p.PurgeRetention(ctx, now); err != nil {
+	if err := s.Store.PurgeRetention(ctx, now); err != nil {
 		return err
 	}
 	mons, err := s.Store.ListMonitors(ctx)
@@ -338,11 +308,11 @@ func (s *Service) RunRetention(ctx context.Context) error {
 	graceCutoff := now.Add(-2 * time.Minute)
 	from := now.Add(-domain.Bucket1mRetain)
 	for _, m := range mons {
-		ones, err := p.ListBuckets(ctx, m.ID, domain.Bucket1m, from, curStart)
+		ones, err := s.Store.ListBuckets(ctx, m.ID, domain.Bucket1m, from, curStart)
 		if err != nil {
 			continue
 		}
-		fifteens, err := p.ListBuckets(ctx, m.ID, domain.Bucket15m, from, curStart)
+		fifteens, err := s.Store.ListBuckets(ctx, m.ID, domain.Bucket15m, from, curStart)
 		if err != nil {
 			continue
 		}
@@ -367,7 +337,7 @@ func (s *Service) RunRetention(ctx context.Context) error {
 			if _, ok := have15[key]; ok {
 				continue // already compacted
 			}
-			_ = p.Compact15m(ctx, m.ID, start)
+			_ = s.Store.Compact15m(ctx, m.ID, start)
 		}
 	}
 	if s.Spool != nil {

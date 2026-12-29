@@ -20,6 +20,9 @@ func TestApplyReplayedAddsTheBucketOnce(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	ctx := context.Background()
+	if err := st.UpsertMonitor(ctx, domain.Monitor{ID: "m1"}); err != nil {
+		t.Fatal(err)
+	}
 	at := time.Date(2026, 12, 20, 10, 0, 30, 0, time.UTC)
 	obs := domain.Observation{ID: "o1", MonitorID: "m1", ScheduledAt: at, StartedAt: at, FinishedAt: at,
 		Outcome: domain.OutcomeOK, Sent: 1, OK: 1, RTTsNs: []int64{3_000_000}}

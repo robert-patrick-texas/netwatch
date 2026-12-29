@@ -42,6 +42,7 @@ Host 1──* Endpoint
 Endpoint 1──* Monitor
 Monitor 1──* Observation
 Monitor 1──* Incident
+Monitor 1──* Exclusion (one pause, or one maintenance window)
 Monitor has AlertState, Pause, Maintenance (independent of collector health)
 ```
 
@@ -93,7 +94,7 @@ internal/
   rollup/       1m and 15m latency buckets and their histograms
   schedule/     the scheduler, and the run of one check
   spool/        the append log and its checkpoint
-  store/        the Store interface; SQLite (the default) and PostgreSQL
+  store/        the Store interface; one SQL layer for SQLite (the default) and PostgreSQL
   tlsutil/      the self-signed certificate
   tui/          the terminal UI
   update/       the update check and apply
@@ -109,12 +110,13 @@ type Probe interface {
     Check(ctx context.Context, spec domain.MonitorSpec) (domain.Observation, error)
 }
 
-// Store holds the inventory, the observations and the alert state
-// (internal/store/store.go has the full list).
+// Store holds the inventory, the results and the operations data
+// (internal/store/store.go has the full list). Each statement is written once;
+// a small dialect holds what differs between SQLite and PostgreSQL.
 type Store interface {
     Migrate(ctx context.Context) error
     ApplyObservation(ctx context.Context, obs domain.Observation) error
-    // ... hosts, endpoints, groups, monitors, alert state, pause, maintenance
+    // ... inventory, pause and maintenance, results, history, tokens, incidents, notifications, status pages
 }
 
 // The spool sits before the store (internal/spool).

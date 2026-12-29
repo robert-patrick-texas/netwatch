@@ -2,8 +2,10 @@ package store_test
 
 import (
 	"database/sql"
+	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -91,5 +93,124 @@ func TestSQLiteUpgradeOldTimes(t *testing.T) {
 	}
 	if err := raw.QueryRow(`SELECT finished_at FROM observations WHERE id='o2'`).Scan(&fin); err != nil || fin != "2026-06-01T12:00:00.500000000Z" {
 		t.Errorf("stored finished_at = %q, err = %v", fin, err)
+	}
+}
+
+// TestUpgradeFrom010 opens a database that 0.1.0 made. The upgrade keeps its
+// rows, and gives a monitor that is paused or in maintenance its exclusion.
+func TestUpgradeFrom010(t *testing.T) {
+	t.Run("sqlite", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "old.db")
+		upgradeFrom010(t, "sqlite", path, func() (fullStore, error) { return store.OpenSQLite(path) })
+	})
+	t.Run("postgres", func(t *testing.T) {
+		dsn := os.Getenv("NETWATCH_TEST_PG_DSN")
+		if dsn == "" {
+			t.Skip("NETWATCH_TEST_PG_DSN not set")
+		}
+		connStr := pgTestDatabase(t, dsn)
+		upgradeFrom010(t, "pgx", connStr, func() (fullStore, error) { return store.OpenPostgres(connStr) })
+	})
+}
+
+func upgradeFrom010(t *testing.T, driver, dsn string, open func() (fullStore, error)) {
+	schema := map[string]string{"sqlite": "testdata/schema-0.1.0-sqlite.sql", "pgx": "testdata/schema-0.1.0-postgres.sql"}[driver]
+	ddl, err := os.ReadFile(schema)
+	must(t, err)
+	raw, err := sql.Open(driver, dsn)
+	must(t, err)
+	defer raw.Close()
+	run := func(q string) {
+		t.Helper()
+		if _, err := raw.Exec(q); err != nil {
+			t.Fatalf("%v: %s", err, q)
+		}
+	}
+	monitor := func(id, paused, maintenance, updated string) {
+		t.Helper()
+		run(`INSERT INTO monitors VALUES ('` + id + `','e1','g1','null','` + id + `','icmp','null',0,0,1,3,2,` + paused + `,` + maintenance +
+			`,'null','2026-06-01T09:00:00.000000000Z','` + updated + `')`)
+	}
+	run(string(ddl))
+	run(`INSERT INTO hosts VALUES ('h1','host','null','2026-06-01T09:00:00.000000000Z','2026-06-01T09:00:00.000000000Z')`)
+	run(`INSERT INTO endpoints VALUES ('e1','h1','ep','192.0.2.1','any','2026-06-01T09:00:00.000000000Z','2026-06-01T09:00:00.000000000Z')`)
+	run(`INSERT INTO groups VALUES ('g1',NULL,'root',60000000000,'null')`)
+	monitor("plain", "FALSE", "NULL", "2026-06-01T09:00:00.000000000Z")
+	monitor("paused", "TRUE", "NULL", "2026-06-01T12:05:30.000000000Z")
+	monitor("maint", "FALSE", "'2026-06-01T13:00:00.000000000Z'", "2026-06-01T12:10:00.000000000Z")
+	monitor("moved", "FALSE", "'2026-06-01T13:00:00.000000000Z'", "2026-06-01T12:10:00.000000000Z")
+	run(`INSERT INTO observations VALUES ('o1','plain','2026-06-01T12:00:00.000000000Z','2026-06-01T12:00:00.000000000Z','2026-06-01T12:00:00.000000000Z',
+5,'ok','',1,1,0,0,'[7]',3,0,'',FALSE)`)
+
+	for round := range 2 { // the second open adds nothing
+		st, err := open()
+		must(t, err)
+		wantExclusions(t, st, "plain")
+		wantExclusions(t, st, "paused", "pause 5.5 open")
+		wantExclusions(t, st, "maint", "maintenance 10 60")
+		mons, err := st.ListMonitors(ctx)
+		must(t, err)
+		obs, err := st.ListObservations(ctx, "plain", 0)
+		must(t, err)
+		if len(mons) != 4 || len(obs) != 1 || obs[0].JitterNs != 3 || !reflect.DeepEqual(obs[0].RTTsNs, []int64{7}) {
+			t.Fatalf("round %d: monitors = %+v, observations = %+v", round, mons, obs)
+		}
+		must(t, st.Close())
+	}
+
+	// After a rollback, 0.1.0 changed the monitors at 12:30 and kept no history.
+	run(`UPDATE monitors SET updated_at='2026-06-01T12:30:00.000000000Z' WHERE id<>'plain'`)
+	run(`UPDATE monitors SET paused=FALSE WHERE id='paused'`)
+	run(`UPDATE monitors SET maintenance_until=NULL WHERE id='maint'`)
+	run(`UPDATE monitors SET maintenance_until='2026-06-01T12:40:00.000000000Z' WHERE id='moved'`)
+	for range 2 {
+		st, err := open()
+		must(t, err)
+		wantExclusions(t, st, "paused", "pause 5.5 30")
+		wantExclusions(t, st, "maint", "maintenance 10 30")
+		wantExclusions(t, st, "moved", "maintenance 10 30", "maintenance 30 40")
+		must(t, st.Close())
+		// The last window ran out and was cleared: the next open keeps its end.
+		run(`UPDATE monitors SET maintenance_until=NULL, updated_at='2026-06-01T12:50:00.000000000Z' WHERE id='moved'`)
+	}
+}
+
+// Each connection of the pool has the settings, not only the first one. The
+// path is a file name, also when it holds characters that a URI reserves.
+func TestSQLiteSettings(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "a b%41?x=1#c")
+	must(t, os.Mkdir(dir, 0o700))
+	path := filepath.Join(dir, "t.db")
+	s, err := store.OpenSQLite(path)
+	must(t, err)
+	defer s.Close()
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	}
+	s.DB().SetMaxOpenConns(3)
+	for range 3 {
+		c, err := s.DB().Conn(ctx)
+		must(t, err)
+		defer c.Close()
+		for pragma, want := range map[string]string{"busy_timeout": "5000", "journal_mode": "wal", "synchronous": "1"} {
+			var got string
+			must(t, c.QueryRowContext(ctx, "PRAGMA "+pragma).Scan(&got))
+			if got != want {
+				t.Errorf("%s = %s, want %s", pragma, got, want)
+			}
+		}
+	}
+}
+
+// The hourly purge finds the old observations through an index.
+func TestPurgeUsesAnIndex(t *testing.T) {
+	s, err := store.OpenSQLite(filepath.Join(t.TempDir(), "t.db"))
+	must(t, err)
+	defer s.Close()
+	var id, parent, unused int
+	var plan string
+	must(t, s.DB().QueryRow(`EXPLAIN QUERY PLAN DELETE FROM observations WHERE finished_at < 'x'`).Scan(&id, &parent, &unused, &plan))
+	if !strings.Contains(plan, "idx_obs_finished") {
+		t.Errorf("plan = %q", plan)
 	}
 }

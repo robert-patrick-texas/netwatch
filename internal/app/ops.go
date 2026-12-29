@@ -13,66 +13,17 @@ import (
 	"netwatch/internal/notify"
 )
 
-// OpsStore is the M3 persistence surface (tokens, incidents, notify, status pages).
-type OpsStore interface {
-	ListTokens(ctx context.Context) ([]domain.APIToken, error)
-	PutToken(ctx context.Context, t domain.APIToken) error
-	GetTokenByHash(ctx context.Context, hash string) (domain.APIToken, error)
-	RevokeToken(ctx context.Context, id string) error
-	TouchToken(ctx context.Context, id string, at time.Time) error
-
-	OpenIncident(ctx context.Context, inc domain.Incident) error
-	ResolveIncident(ctx context.Context, id string, at time.Time) error
-	ListOpenIncidents(ctx context.Context) ([]domain.Incident, error)
-	ListIncidents(ctx context.Context, monitorID domain.MonitorID, limit int) ([]domain.Incident, error)
-	FindOpenIncident(ctx context.Context, monitorID domain.MonitorID) (domain.Incident, error)
-
-	UpsertNotifyChannel(ctx context.Context, ch domain.NotifyChannel) error
-	ListNotifyChannels(ctx context.Context) ([]domain.NotifyChannel, error)
-	GetNotifyChannel(ctx context.Context, id string) (domain.NotifyChannel, error)
-	EnqueueOutbox(ctx context.Context, item domain.NotifyOutboxItem) error
-	ListDueOutbox(ctx context.Context, now time.Time, limit int) ([]domain.NotifyOutboxItem, error)
-	MarkOutboxDelivered(ctx context.Context, id string, at time.Time) error
-	MarkOutboxRetry(ctx context.Context, id string, attempts int, next time.Time, lastErr string) error
-	MarkOutboxDeadLetter(ctx context.Context, id string, at time.Time, lastErr string) error
-
-	UpsertStatusPage(ctx context.Context, sp domain.StatusPage) error
-	GetStatusPageBySlug(ctx context.Context, slug string) (domain.StatusPage, error)
-	ListStatusPages(ctx context.Context) ([]domain.StatusPage, error)
-	DeleteStatusPage(ctx context.Context, id string) error
-	ClearExpiredMaintenance(ctx context.Context, now time.Time) ([]domain.MonitorID, error)
-}
-
-func (s *Service) ops() (OpsStore, error) {
-	if o, ok := s.Store.(OpsStore); ok {
-		return o, nil
-	}
-	return nil, fmt.Errorf("store does not support ops")
-}
-
 func (s *Service) Auther() *auth.Auther {
-	o, err := s.ops()
-	if err != nil {
-		return nil
-	}
-	return &auth.Auther{Store: o, RequireAuth: s.RequireAuth}
+	return &auth.Auther{Store: s.Store, RequireAuth: s.RequireAuth}
 }
 
 // CreateToken mints an API token (admin).
 func (s *Service) CreateToken(ctx context.Context, name string, role domain.Role) (domain.APIToken, string, error) {
-	a := s.Auther()
-	if a == nil {
-		return domain.APIToken{}, "", fmt.Errorf("auth unavailable")
-	}
-	return a.CreateToken(ctx, name, role)
+	return s.Auther().CreateToken(ctx, name, role)
 }
 
 func (s *Service) ListTokens(ctx context.Context) ([]domain.APIToken, error) {
-	o, err := s.ops()
-	if err != nil {
-		return nil, err
-	}
-	tokens, err := o.ListTokens(ctx)
+	tokens, err := s.Store.ListTokens(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -83,21 +34,13 @@ func (s *Service) ListTokens(ctx context.Context) ([]domain.APIToken, error) {
 }
 
 func (s *Service) RevokeToken(ctx context.Context, id string) error {
-	o, err := s.ops()
-	if err != nil {
-		return err
-	}
-	return o.RevokeToken(ctx, id)
+	return s.Store.RevokeToken(ctx, id)
 }
 
 // HandleStateChange opens/resolves incidents and enqueues notifications.
 // Paused monitors and active maintenance windows suppress open/notify
 // (measurements may still run under maintenance; alerts stay silent).
 func (s *Service) HandleStateChange(ctx context.Context, m domain.Monitor, prev, next domain.CheckState, msg string) error {
-	o, err := s.ops()
-	if err != nil {
-		return nil
-	}
 	now := s.now()
 	if next == domain.StateDown || next == domain.StateDegraded {
 		// Pause/maintenance suppress new opens only; recoveries still resolve.
@@ -110,32 +53,32 @@ func (s *Service) HandleStateChange(ctx context.Context, m domain.Monitor, prev,
 		if prev == next {
 			return nil
 		}
-		if existing, err := o.FindOpenIncident(ctx, m.ID); err == nil && existing.ID != "" {
+		if existing, err := s.Store.FindOpenIncident(ctx, m.ID); err == nil && existing.ID != "" {
 			return nil
 		}
 		inc := domain.Incident{
 			ID: string(domain.NewID()), MonitorID: m.ID, OpenedAt: now,
 			State: next, Message: msg, DedupKey: string(m.ID) + ":" + string(next),
 		}
-		if err := o.OpenIncident(ctx, inc); err != nil {
+		if err := s.Store.OpenIncident(ctx, inc); err != nil {
 			return err
 		}
-		return s.enqueueNotify(ctx, o, "open", inc, m)
+		return s.enqueueNotify(ctx, "open", inc, m)
 	}
 	if (prev == domain.StateDown || prev == domain.StateDegraded) && (next == domain.StateHealthy) {
-		existing, err := o.FindOpenIncident(ctx, m.ID)
+		existing, err := s.Store.FindOpenIncident(ctx, m.ID)
 		if err != nil {
 			return nil
 		}
-		_ = o.ResolveIncident(ctx, existing.ID, now)
+		_ = s.Store.ResolveIncident(ctx, existing.ID, now)
 		existing.ResolvedAt = &now
-		return s.enqueueNotify(ctx, o, "resolve", existing, m)
+		return s.enqueueNotify(ctx, "resolve", existing, m)
 	}
 	return nil
 }
 
-func (s *Service) enqueueNotify(ctx context.Context, o OpsStore, event string, inc domain.Incident, m domain.Monitor) error {
-	channels, err := o.ListNotifyChannels(ctx)
+func (s *Service) enqueueNotify(ctx context.Context, event string, inc domain.Incident, m domain.Monitor) error {
+	channels, err := s.Store.ListNotifyChannels(ctx)
 	if err != nil {
 		return err
 	}
@@ -153,7 +96,7 @@ func (s *Service) enqueueNotify(ctx context.Context, o OpsStore, event string, i
 			ID: string(domain.NewID()), ChannelID: ch.ID, IncidentID: inc.ID,
 			Payload: string(payload), Attempts: 0, NextAttempt: now, CreatedAt: now,
 		}
-		if err := o.EnqueueOutbox(ctx, item); err != nil {
+		if err := s.Store.EnqueueOutbox(ctx, item); err != nil {
 			errs = append(errs, fmt.Errorf("enqueue for channel %s: %w", ch.ID, err))
 		}
 	}
@@ -168,12 +111,11 @@ const MaxOutboxAttempts = 8
 
 // DrainOutbox delivers due notification items.
 func (s *Service) DrainOutbox(ctx context.Context, reg *notify.Registry) error {
-	o, err := s.ops()
-	if err != nil || reg == nil {
-		return err
+	if reg == nil {
+		return nil
 	}
 	now := s.now()
-	items, err := o.ListDueOutbox(ctx, now, 50)
+	items, err := s.Store.ListDueOutbox(ctx, now, 50)
 	if err != nil {
 		return err
 	}
@@ -181,12 +123,12 @@ func (s *Service) DrainOutbox(ctx context.Context, reg *notify.Registry) error {
 		fail := func(msg string, backoff time.Duration) {
 			next := item.Attempts + 1
 			if next >= MaxOutboxAttempts {
-				_ = o.MarkOutboxDeadLetter(ctx, item.ID, now, msg)
+				_ = s.Store.MarkOutboxDeadLetter(ctx, item.ID, now, msg)
 				return
 			}
-			_ = o.MarkOutboxRetry(ctx, item.ID, next, now.Add(backoff), msg)
+			_ = s.Store.MarkOutboxRetry(ctx, item.ID, next, now.Add(backoff), msg)
 		}
-		ch, err := o.GetNotifyChannel(ctx, item.ChannelID)
+		ch, err := s.Store.GetNotifyChannel(ctx, item.ChannelID)
 		if err != nil || !ch.Enabled {
 			fail("channel missing/disabled", 5*time.Minute)
 			continue
@@ -201,7 +143,7 @@ func (s *Service) DrainOutbox(ctx context.Context, reg *notify.Registry) error {
 			fail(err.Error(), backoff)
 			continue
 		}
-		_ = o.MarkOutboxDelivered(ctx, item.ID, now)
+		_ = s.Store.MarkOutboxDelivered(ctx, item.ID, now)
 	}
 	return nil
 }
@@ -214,14 +156,10 @@ func min(a, b int) int {
 }
 
 func (s *Service) UpsertNotifyChannel(ctx context.Context, ch domain.NotifyChannel) (domain.NotifyChannel, error) {
-	o, err := s.ops()
-	if err != nil {
-		return ch, err
-	}
 	if ch.ID == "" {
 		ch.ID = string(domain.NewID())
 		ch.CreatedAt = s.now()
-	} else if old, err := o.GetNotifyChannel(ctx, ch.ID); err == nil {
+	} else if old, err := s.Store.GetNotifyChannel(ctx, ch.ID); err == nil {
 		// A client that read the channel back sees "***" for each secret.
 		// Keep the stored secret when such a value comes back unchanged.
 		for k, v := range ch.Params {
@@ -235,7 +173,7 @@ func (s *Service) UpsertNotifyChannel(ctx context.Context, ch domain.NotifyChann
 			ch.CreatedAt = old.CreatedAt
 		}
 	}
-	if err := o.UpsertNotifyChannel(ctx, ch); err != nil {
+	if err := s.Store.UpsertNotifyChannel(ctx, ch); err != nil {
 		return ch, err
 	}
 	ch.Params = domain.RedactSecrets(ch.Params)
@@ -243,11 +181,7 @@ func (s *Service) UpsertNotifyChannel(ctx context.Context, ch domain.NotifyChann
 }
 
 func (s *Service) ListNotifyChannels(ctx context.Context) ([]domain.NotifyChannel, error) {
-	o, err := s.ops()
-	if err != nil {
-		return nil, err
-	}
-	chs, err := o.ListNotifyChannels(ctx)
+	chs, err := s.Store.ListNotifyChannels(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -258,10 +192,6 @@ func (s *Service) ListNotifyChannels(ctx context.Context) ([]domain.NotifyChanne
 }
 
 func (s *Service) UpsertStatusPage(ctx context.Context, sp domain.StatusPage) (domain.StatusPage, error) {
-	o, err := s.ops()
-	if err != nil {
-		return sp, err
-	}
 	sp.Slug = strings.Trim(strings.ToLower(sp.Slug), "/")
 	if sp.Slug == "" || sp.Title == "" {
 		return sp, fmt.Errorf("slug and title required")
@@ -272,35 +202,23 @@ func (s *Service) UpsertStatusPage(ctx context.Context, sp domain.StatusPage) (d
 		sp.CreatedAt = now
 	}
 	sp.UpdatedAt = now
-	if err := o.UpsertStatusPage(ctx, sp); err != nil {
+	if err := s.Store.UpsertStatusPage(ctx, sp); err != nil {
 		return sp, err
 	}
 	return sp, nil
 }
 
 func (s *Service) ListStatusPages(ctx context.Context) ([]domain.StatusPage, error) {
-	o, err := s.ops()
-	if err != nil {
-		return nil, err
-	}
-	return o.ListStatusPages(ctx)
+	return s.Store.ListStatusPages(ctx)
 }
 
 func (s *Service) DeleteStatusPage(ctx context.Context, id string) error {
-	o, err := s.ops()
-	if err != nil {
-		return err
-	}
-	return o.DeleteStatusPage(ctx, id)
+	return s.Store.DeleteStatusPage(ctx, id)
 }
 
 // PublicStatusPage returns a redacted public view; errors if not public.
 func (s *Service) PublicStatusPage(ctx context.Context, slug string) (domain.StatusPagePublic, error) {
-	o, err := s.ops()
-	if err != nil {
-		return domain.StatusPagePublic{}, err
-	}
-	sp, err := o.GetStatusPageBySlug(ctx, strings.Trim(strings.ToLower(slug), "/"))
+	sp, err := s.Store.GetStatusPageBySlug(ctx, strings.Trim(strings.ToLower(slug), "/"))
 	if err != nil {
 		return domain.StatusPagePublic{}, err
 	}
@@ -331,19 +249,11 @@ func (s *Service) PublicStatusPage(ctx context.Context, slug string) (domain.Sta
 }
 
 func (s *Service) ListIncidents(ctx context.Context, id domain.MonitorID, limit int) ([]domain.Incident, error) {
-	o, err := s.ops()
-	if err != nil {
-		return nil, err
-	}
-	return o.ListIncidents(ctx, id, limit)
+	return s.Store.ListIncidents(ctx, id, limit)
 }
 
 func (s *Service) ExpireMaintenance(ctx context.Context) ([]domain.MonitorID, error) {
-	o, err := s.ops()
-	if err != nil {
-		return nil, err
-	}
-	return o.ClearExpiredMaintenance(ctx, time.Now().UTC())
+	return s.Store.ClearExpiredMaintenance(ctx, time.Now().UTC())
 }
 
 // ImportConfig applies a validated import document.

@@ -66,15 +66,9 @@ func (s *Server) routes() {
 	}
 }
 
-// Handler returns the mux behind auth and security headers. With no
-// Auther (a store without token support), it fails closed: only public paths
-// and a same-user Unix socket peer get in.
+// Handler returns the mux behind auth and security headers.
 func (s *Server) Handler() http.Handler {
-	a := s.Auth
-	if a == nil {
-		a = &auth.Auther{}
-	}
-	return securityHeaders(a.Middleware(s.Mux))
+	return securityHeaders(s.Auth.Middleware(s.Mux))
 }
 
 // contentSecurityPolicy allows only this origin. Public status pages carry an

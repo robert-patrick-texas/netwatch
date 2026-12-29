@@ -2,20 +2,26 @@ package store
 
 import (
 	"context"
-	"fmt"
+	"database/sql"
+
+	"netwatch/internal/clock"
 )
 
-// OutboxAttempts returns an outbox item's attempt count, also for an item that
-// is dead-lettered, which no store method returns. For tests only.
-func OutboxAttempts(ctx context.Context, st any, id string) (int, error) {
+// DB gives the tests the database under a store.
+func (s *sqlStore) DB() *sql.DB { return s.db }
+
+// SetClock sets the store's clock.
+func (s *sqlStore) SetClock(c clock.Clock) { s.Clock = c }
+
+// Exec runs a statement that no store method holds.
+func (s *sqlStore) Exec(ctx context.Context, q string, args ...any) error {
+	_, err := s.c.exec(ctx, q, args...)
+	return err
+}
+
+// Count returns the one number that q selects.
+func (s *sqlStore) Count(ctx context.Context, q string, args ...any) (int, error) {
 	var n int
-	switch s := st.(type) {
-	case *SQLite:
-		err := s.db.QueryRowContext(ctx, `SELECT attempts FROM notify_outbox WHERE id=?`, id).Scan(&n)
-		return n, err
-	case *Postgres:
-		err := s.db.QueryRowContext(ctx, `SELECT attempts FROM notify_outbox WHERE id=$1`, id).Scan(&n)
-		return n, err
-	}
-	return 0, fmt.Errorf("unknown store %T", st)
+	err := s.c.row(ctx, q, args...).Scan(&n)
+	return n, err
 }

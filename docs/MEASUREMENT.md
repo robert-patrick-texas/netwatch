@@ -94,6 +94,7 @@ Loss example (spread 5): sent=5, ok=3, timeouts=2 → loss=40%, RTTs for 3 succe
 ## History / rollups
 
 - Raw observations are kept **7 days**. **1-minute** buckets are kept **30 days**, and **15-minute** buckets **400 days**. Bucket windows are UTC.
+- The store keeps each pause and each maintenance window with its start and end, for **400 days** after it ends. 0.1.0 kept only the current one: an upgrade takes the time of the monitor's last change as its start.
 - A bucket keeps sent, OK and lost counts, the RTT sum, min and max, the sample count, and a log2 histogram of 64 slots.
 - Mean = RTT sum / OK; loss = lost / sent. A zero divisor gives 0. P50, P90 and P95 come from the histogram, from successful replies only. Each is the midpoint of its slot, so it is within a factor of 2 of the true value.
 - Each stored observation adds to its 1-minute bucket. When the 15-minute bucket of that window already exists, the write adds to it too, in the same transaction. A late write after compaction therefore still counts.

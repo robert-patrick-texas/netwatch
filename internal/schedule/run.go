@@ -161,28 +161,13 @@ func (s *Scheduler) persist(parent context.Context, m domain.Monitor, obs domain
 	return nil
 }
 
-// apply stores obs and adds it to its 1m bucket. A store that can do both in
-// one transaction does, so a replay of a stored observation counts once.
+// apply stores obs and adds it to its 1m bucket in one transaction, so a
+// replay of a stored observation counts once.
 func (s *Scheduler) apply(ctx context.Context, m domain.Monitor, obs domain.Observation) error {
 	start, end := rollup.Align1m(obs.FinishedAt)
 	b := rollup.FromObservation(m.ID, start, end, obs)
-	if ar, ok := s.Store.(interface {
-		ApplyObservationRollup(ctx context.Context, obs domain.Observation, b domain.LatencyBucket) (bool, error)
-	}); ok {
-		_, err := ar.ApplyObservationRollup(ctx, obs, b)
-		return err
-	}
-	if err := s.Store.ApplyObservation(ctx, obs); err != nil {
-		return err
-	}
-	if ru, ok := s.Store.(interface {
-		MergeRollup(ctx context.Context, b domain.LatencyBucket) error
-	}); ok {
-		if err := ru.MergeRollup(ctx, b); err != nil {
-			s.Log.Error("rollup merge", "err", err, "monitor", m.ID)
-		}
-	}
-	return nil
+	_, err := s.Store.ApplyObservationRollup(ctx, obs, b)
+	return err
 }
 
 // advanceState applies obs to the alert state and reports a change of state.
