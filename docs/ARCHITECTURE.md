@@ -147,7 +147,7 @@ type Probe interface {
 type Store interface {
     Migrate(ctx context.Context) error
     InTx(ctx context.Context, fn func(Store) error) error
-    ApplyObservationRollup(ctx context.Context, obs domain.Observation, b domain.LatencyBucket) (bool, error)
+    ApplyObservation(ctx context.Context, obs domain.Observation) (bool, error)
     // ... inventory, pause and maintenance, results, history, tokens, incidents, notifications, status pages
 }
 
@@ -169,7 +169,7 @@ func (s *Spool) SetAside(obs domain.Observation, reason error, at time.Time) err
 | HTTP API | remote | loopback by default; tokens with roles; `--require-auth`; TLS modes (`docs/TLS.md`) |
 | Probe traffic | untrusted targets | timeouts; no credentials or custom headers sent to another host on a redirect |
 | Import | operator | checked, with a preview |
-| Spool and database files | daemon user | directory modes; nothing world-writable |
+| Spool and database files | daemon user | the owner and the group only (0640), in a directory of mode 0750 |
 
 ## Stages and decisions
 

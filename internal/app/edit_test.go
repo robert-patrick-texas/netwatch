@@ -477,7 +477,7 @@ func TestStatusRows(t *testing.T) {
 		if i == 2 || i == 31 {
 			o.Outcome = domain.OutcomeTimeout
 		}
-		if err := st.ApplyObservation(ctx, o); err != nil {
+		if _, err := st.ApplyObservation(ctx, o); err != nil {
 			t.Fatal(err)
 		}
 	}

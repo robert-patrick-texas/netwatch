@@ -219,59 +219,12 @@ func (s *Service) Buckets(ctx context.Context, id domain.MonitorID, kind domain.
 	return out, nil
 }
 
-// RunRetention makes room in the spool, purges old raw/rollup data and compacts
-// recent 1m → 15m buckets.
+// RunRetention makes room in the spool, and purges old rows from the store.
 func (s *Service) RunRetention(ctx context.Context) error {
 	if s.Spool != nil {
 		_ = s.Spool.Reclaim(ctx) // first: it must not wait for a database that fails
 	}
-	now := s.now()
-	if err := s.Store.PurgeRetention(ctx, now); err != nil {
-		return err
-	}
-	mons, err := s.Store.ListMonitors(ctx)
-	if err != nil {
-		return err
-	}
-	// Compact completed 15m windows that have 1m children and no 15m bucket yet.
-	// Grace: only compact windows that ended ≥2m ago so late writes can land in 1m first.
-	curStart, _ := rollup.Align15m(now)
-	graceCutoff := now.Add(-2 * time.Minute)
-	from := now.Add(-domain.Bucket1mRetain)
-	for _, m := range mons {
-		ones, err := s.Store.ListBuckets(ctx, m.ID, domain.Bucket1m, from, curStart)
-		if err != nil {
-			continue
-		}
-		fifteens, err := s.Store.ListBuckets(ctx, m.ID, domain.Bucket15m, from, curStart)
-		if err != nil {
-			continue
-		}
-		have15 := map[int64]struct{}{}
-		for _, b := range fifteens {
-			have15[b.Start.Unix()] = struct{}{}
-		}
-		seen := map[int64]struct{}{}
-		for _, b := range ones {
-			start, end := rollup.Align15m(b.Start)
-			if !start.Before(curStart) {
-				continue // leave the in-progress 15m window alone
-			}
-			if !end.Before(graceCutoff) {
-				continue // grace period for late 1m writes
-			}
-			key := start.Unix()
-			if _, ok := seen[key]; ok {
-				continue
-			}
-			seen[key] = struct{}{}
-			if _, ok := have15[key]; ok {
-				continue // already compacted
-			}
-			_ = s.Store.Compact15m(ctx, m.ID, start)
-		}
-	}
-	return nil
+	return s.Store.PurgeRetention(ctx, s.now())
 }
 
 func (s *Service) Pause(ctx context.Context, id domain.MonitorID) error {

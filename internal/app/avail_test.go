@@ -24,7 +24,7 @@ func availSetup(t *testing.T) (*app.Service, *store.SQLite, *clock.Fake, domain.
 func observe(t *testing.T, st *store.SQLite, id domain.MonitorID, at time.Time, o domain.Observation) {
 	t.Helper()
 	o.ID, o.MonitorID, o.FinishedAt = domain.ObservationID(domain.NewID()), id, at
-	if err := st.ApplyObservation(context.Background(), o); err != nil {
+	if _, err := st.ApplyObservation(context.Background(), o); err != nil {
 		t.Fatal(err)
 	}
 }

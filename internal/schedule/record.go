@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"netwatch/internal/domain"
-	"netwatch/internal/rollup"
 	"netwatch/internal/spool"
 	"netwatch/internal/store"
 )
@@ -86,8 +85,7 @@ func (s *Scheduler) record(ctx context.Context, obs domain.Observation, waited b
 	}
 	if err == nil {
 		err = s.Store.InTx(ctx, func(tx store.Store) (err error) {
-			start, end := rollup.Align1m(obs.FinishedAt)
-			isNew, err = tx.ApplyObservationRollup(ctx, obs, rollup.FromObservation(m.ID, start, end, obs))
+			isNew, err = tx.ApplyObservation(ctx, obs)
 			if err != nil || !isNew || obs.CollectorSelf {
 				return err
 			}

@@ -35,7 +35,11 @@ anything, so a crash between two stages gives the result again and does no harm.
 ## While the database is down
 
 - **The checks go on,** with the last monitors, groups and targets that the daemon
-  read. A daemon that starts while the database is down exits.
+  read. A daemon that starts while the database is down exits. One that finds the
+  locks of another session waits for up to 90 seconds, and then exits. PostgreSQL ends
+  the locks of a daemon that is gone, for example with its host, after 60 seconds.
+- **A database that hangs counts as down.** A result waits 15 seconds for it at most, and
+  each other write 30 seconds.
 - **The results wait in the spool.** The daemon tries the oldest ones at its start,
   and then every 10 seconds.
 - **The results of a monitor stay in order.** A new result waits behind the older

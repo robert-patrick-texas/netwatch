@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"sync"
 	"time"
 
 	"netwatch/internal/clock"
@@ -20,19 +19,20 @@ type sqlStore struct {
 
 	db *sql.DB
 	c  conn // for a statement outside a transaction
-	// mu serializes the transactions, so nothing changes between what one
-	// reads and what it writes: two merges into one bucket, or a result that
-	// arrives while its monitor is deleted. A single statement that such a
-	// transaction could undo takes mu too. One daemon writes to a database, so
-	// a lock in the process is enough.
-	mu sync.Mutex
+	// lock holds one token. It serializes the transactions, so nothing changes
+	// between what one reads and what it writes: two merges into one bucket, or a
+	// result that arrives while its monitor is deleted. A single statement that
+	// such a transaction could undo is a transaction too. One daemon writes to a
+	// database, so a lock in the process is enough. It is a channel, so that the
+	// wait for it ends with the context.
+	lock chan struct{}
 }
 
 // open sets up the store on db and brings the schema up to date. It closes db
 // when that fails.
-func (s *sqlStore) open(db *sql.DB, d dialect) error {
-	s.db, s.c, s.Clock = db, conn{db, d}, clock.NewReal()
-	if err := s.Migrate(context.Background()); err != nil {
+func (s *sqlStore) open(ctx context.Context, db *sql.DB, d dialect) error {
+	s.db, s.c, s.Clock, s.lock = db, conn{db, d}, clock.NewReal(), make(chan struct{}, 1)
+	if err := s.Migrate(ctx); err != nil {
 		_ = db.Close()
 		return err
 	}
@@ -41,20 +41,37 @@ func (s *sqlStore) open(db *sql.DB, d dialect) error {
 
 func (s *sqlStore) Close() error { return s.db.Close() }
 
-// tx runs fn in one transaction. fn must use the conn it gets: SQLite has one
-// connection, so a statement on s.c inside fn would wait for ever.
-func (s *sqlStore) tx(ctx context.Context, fn func(c conn) error) error {
+// limit bounds each transaction, and each statement whose caller sets no
+// deadline. A connection can die and say nothing. Its user would else wait for
+// many minutes, and all who wait for the lock with it.
+var limit = 30 * time.Second
+
+// tx runs fn in one transaction. fn must use the context and the conn it gets:
+// SQLite has one connection, so a statement on s.c inside fn would wait for it
+// in vain.
+func (s *sqlStore) tx(ctx context.Context, fn func(ctx context.Context, c conn) error) error {
 	if s.db == nil {
-		return fn(s.c) // the store that InTx made: its transaction is open
+		return fn(ctx, s.c) // the store that InTx made: its transaction is open
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	return s.longTx(ctx, fn)
+}
+
+// longTx is tx with no limit of its own.
+func (s *sqlStore) longTx(ctx context.Context, fn func(ctx context.Context, c conn) error) error {
+	select {
+	case s.lock <- struct{}{}:
+		defer func() { <-s.lock }()
+	case <-ctx.Done():
+		return fmt.Errorf("another write takes too long: %w", ctx.Err())
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := fn(conn{tx, s.c.d}); err != nil {
+	if err := fn(ctx, conn{tx, s.c.d}); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -63,7 +80,7 @@ func (s *sqlStore) tx(ctx context.Context, fn func(c conn) error) error {
 // InTx runs fn in one transaction. fn must use the store it gets, and only
 // before it returns.
 func (s *sqlStore) InTx(ctx context.Context, fn func(Store) error) error {
-	return s.tx(ctx, func(c conn) error { return fn(&sqlStore{Clock: s.Clock, c: c}) })
+	return s.tx(ctx, func(_ context.Context, c conn) error { return fn(&sqlStore{Clock: s.Clock, c: c}) })
 }
 
 // dialect is what differs between the backends.
@@ -93,8 +110,18 @@ type conn struct {
 	d dialect
 }
 
+// withLimit gives ctx a deadline when it has none.
+func withLimit(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, limit)
+}
+
 // exec runs a statement and returns the number of rows it changed.
 func (c conn) exec(ctx context.Context, q string, args ...any) (int64, error) {
+	ctx, cancel := withLimit(ctx)
+	defer cancel()
 	res, err := c.q.ExecContext(ctx, c.d.rewrite(q), c.args(args)...)
 	if err != nil {
 		return 0, err
@@ -110,8 +137,20 @@ func found(n int64, err error) error {
 	return err
 }
 
-func (c conn) row(ctx context.Context, q string, args ...any) *sql.Row {
-	return c.q.QueryRowContext(ctx, c.d.rewrite(q), c.args(args)...)
+// row reads the one row of a query. The caller must scan it.
+func (c conn) row(ctx context.Context, q string, args ...any) scanner {
+	ctx, cancel := withLimit(ctx)
+	return limitedRow{c.q.QueryRowContext(ctx, c.d.rewrite(q), c.args(args)...), cancel}
+}
+
+type limitedRow struct {
+	row    *sql.Row
+	cancel context.CancelFunc
+}
+
+func (r limitedRow) Scan(dest ...any) error {
+	defer r.cancel()
+	return r.row.Scan(dest...)
 }
 
 func (c conn) args(args []any) []any {
@@ -129,11 +168,13 @@ func (c conn) args(args []any) []any {
 	return args
 }
 
-// scanner is one row of a result: *sql.Row or *sql.Rows.
+// scanner is one row of a result.
 type scanner interface{ Scan(dest ...any) error }
 
 // list reads every row of a query with scan.
 func list[T any](ctx context.Context, c conn, scan func(scanner) (T, error), q string, args ...any) ([]T, error) {
+	ctx, cancel := withLimit(ctx)
+	defer cancel()
 	rows, err := c.q.QueryContext(ctx, c.d.rewrite(q), c.args(args)...)
 	if err != nil {
 		return nil, err
@@ -155,7 +196,9 @@ type scanFunc func(src any) error
 
 func (f scanFunc) Scan(src any) error { return f(src) }
 
-// nullTimeCol reads a time column, TEXT or TIMESTAMPTZ, in UTC. NULL gives nil.
+// nullTimeCol reads a time column, TEXT or TIMESTAMPTZ, in UTC. NULL gives nil,
+// and so does text that is not a time: as for jsonCol, one bad row does not stop
+// the daemon.
 func nullTimeCol(dst **time.Time) sql.Scanner {
 	return scanFunc(func(src any) error {
 		var t time.Time
@@ -168,7 +211,8 @@ func nullTimeCol(dst **time.Time) sql.Scanner {
 		case string:
 			var err error
 			if t, err = time.Parse(time.RFC3339Nano, v); err != nil {
-				return err
+				*dst = nil
+				return nil
 			}
 		default:
 			return fmt.Errorf("a time column holds a %T", src)

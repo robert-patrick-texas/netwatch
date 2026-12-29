@@ -2,10 +2,12 @@ package app_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -327,7 +329,7 @@ func TestAvailabilityBucketsRetention(t *testing.T) {
 		if i == 2 {
 			outcome = domain.OutcomeFail
 		}
-		if err := st.ApplyObservation(ctx, domain.Observation{
+		if _, err := st.ApplyObservation(ctx, domain.Observation{
 			ID: domain.ObservationID(domain.NewID()), MonitorID: m.ID, StartedAt: at.Add(-time.Millisecond), FinishedAt: at,
 			Outcome: outcome, Sent: 1, OK: 1, RTTsNs: []int64{int64(time.Millisecond)},
 		}); err != nil {
@@ -399,15 +401,24 @@ func (noMonitors) UpsertMonitor(context.Context, domain.Monitor) error {
 }
 
 func TestFailedAddLeavesNothing(t *testing.T) {
-	svc, st := setupSvc(t)
-	svc.Store = noMonitors{st}
+	path := filepath.Join(t.TempDir(), "t.db")
+	st, err := store.OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := &app.Service{Store: noMonitors{st}}
 	if _, err := svc.AddMonitor(t.Context(), app.AddMonitorRequest{Name: "m", Type: domain.CheckTCP, Target: "192.0.2.1:22"}); err == nil {
 		t.Fatal("the add did not fail")
 	}
-	hosts, err := st.ListHosts(t.Context())
-	eps, err2 := st.ListEndpoints(t.Context())
-	if err != nil || err2 != nil || len(hosts) != 0 || len(eps) != 0 {
-		t.Fatalf("left behind: hosts %v (%v), endpoints %v (%v)", hosts, err, eps, err2)
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var hosts, endpoints int
+	if err := db.QueryRow(`SELECT (SELECT count(*) FROM hosts), (SELECT count(*) FROM endpoints)`).Scan(&hosts, &endpoints); err != nil || hosts != 0 || endpoints != 0 {
+		t.Fatalf("left behind: %d hosts and %d endpoints (%v)", hosts, endpoints, err)
 	}
 }
 
@@ -458,7 +469,7 @@ func TestServiceUsesItsClock(t *testing.T) {
 	}
 
 	for _, age := range []time.Duration{domain.RawRetention - time.Hour, domain.RawRetention + time.Hour} {
-		if err := st.ApplyObservation(ctx, domain.Observation{ID: domain.ObservationID(age.String()), MonitorID: m.ID, FinishedAt: clk.Now().Add(-age), Outcome: domain.OutcomeOK}); err != nil {
+		if _, err := st.ApplyObservation(ctx, domain.Observation{ID: domain.ObservationID(age.String()), MonitorID: m.ID, FinishedAt: clk.Now().Add(-age), Outcome: domain.OutcomeOK}); err != nil {
 			t.Fatal(err)
 		}
 	}

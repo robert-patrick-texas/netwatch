@@ -109,7 +109,7 @@ func TestUpgradeFrom010(t *testing.T) {
 			t.Skip("NETWATCH_TEST_PG_DSN not set")
 		}
 		connStr := pgTestDatabase(t, dsn)
-		upgradeFrom010(t, "pgx", connStr, func() (fullStore, error) { return store.OpenPostgres(connStr) })
+		upgradeFrom010(t, "pgx", connStr, func() (fullStore, error) { return store.OpenPostgres(ctx, connStr) })
 	})
 }
 
@@ -142,6 +142,12 @@ func upgradeFrom010(t *testing.T, driver, dsn string, open func() (fullStore, er
 	run(`INSERT INTO observations VALUES ('o1','plain','2026-06-01T12:00:00.000000000Z','2026-06-01T12:00:00.000000000Z','2026-06-01T12:00:00.000000000Z',
 5,'ok','',1,1,0,0,'[7]',3,0,'',FALSE)`)
 
+	// A crash of 0.1.0 left an incident of a healthy monitor open.
+	for id, state := range map[string]string{"plain": "healthy", "paused": "down"} {
+		run(`INSERT INTO alert_state VALUES ('` + id + `','` + state + `',0,2,'ok','2026-06-01T12:00:00.000000000Z','2026-06-01T12:00:00.000000000Z')`)
+		run(`INSERT INTO incidents VALUES ('i-` + id + `','` + id + `','2026-06-01T10:00:00.000000000Z',NULL,'down','','k')`)
+	}
+
 	for round := range 2 { // the second open adds nothing
 		st, err := open()
 		must(t, err)
@@ -154,6 +160,14 @@ func upgradeFrom010(t *testing.T, driver, dsn string, open func() (fullStore, er
 		must(t, err)
 		if len(mons) != 4 || len(obs) != 1 || obs[0].JitterNs != 3 || !reflect.DeepEqual(obs[0].RTTsNs, []int64{7}) {
 			t.Fatalf("round %d: monitors = %+v, observations = %+v", round, mons, obs)
+		}
+		ended, err := st.ListIncidents(ctx, "plain", 0)
+		must(t, err)
+		if len(ended) != 1 || ended[0].ResolvedAt == nil || !ended[0].ResolvedAt.Equal(base) {
+			t.Errorf("round %d: incident of a healthy monitor = %+v, want its end at the last check", round, ended)
+		}
+		if inc, err := st.FindOpenIncident(ctx, "paused"); err != nil || inc.ID != "i-paused" {
+			t.Errorf("round %d: incident of a monitor that is down = %+v, %v; want it open", round, inc, err)
 		}
 		must(t, st.Close())
 	}
@@ -219,4 +233,65 @@ func TestLargeTablesAreReadThroughAnIndex(t *testing.T) {
 			t.Errorf("plan = %q, want %s", plan, index)
 		}
 	}
+}
+
+// TestDatabaseFileIsPrivate uses a directory that others can enter. The database
+// holds passwords.
+func TestDatabaseFileIsPrivate(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "t.db")
+	open := func() *store.SQLite {
+		s, err := store.OpenSQLite(path)
+		must(t, err)
+		return s
+	}
+	private := func(what string) {
+		t.Helper()
+		for _, end := range []string{"", "-wal", "-shm"} {
+			fi, err := os.Stat(path + end)
+			must(t, err)
+			if m := fi.Mode().Perm(); m&0o027 != 0 || m&0o600 != 0o600 {
+				t.Errorf("%s: mode of t.db%s = %o", what, end, m)
+			}
+		}
+	}
+	s := open()
+	private("a new database")
+
+	// One of an older version, whose daemon was killed.
+	old := filepath.Join(dir, "old")
+	must(t, os.Mkdir(old, 0o755))
+	for _, end := range []string{"", "-wal", "-shm"} {
+		b, err := os.ReadFile(path + end)
+		must(t, err)
+		must(t, os.WriteFile(filepath.Join(old, "t.db"+end), b, 0o644))
+	}
+	must(t, s.Close())
+	path = filepath.Join(old, "t.db")
+	s = open()
+	private("an old database")
+	must(t, s.Close())
+	must(t, os.Chmod(path, 0o600)) // stricter than ours: leave it
+	must(t, open().Close())
+	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %v %v, want 600", fi.Mode(), err)
+	}
+}
+
+// TestUnreadableTimeStopsNothing has a page and a channel with a time after the
+// year 9999, which an admin could store.
+func TestUnreadableTimeStopsNothing(t *testing.T) {
+	s, err := store.OpenSQLite(filepath.Join(t.TempDir(), "t.db"))
+	must(t, err)
+	defer s.Close()
+	seedMonitor(t, s, "m1")
+	must(t, s.UpsertStatusPage(ctx, domain.StatusPage{ID: "p1", Slug: "one", Title: "T", MonitorIDs: []domain.MonitorID{"m1"}}))
+	must(t, s.UpsertNotifyChannel(ctx, domain.NotifyChannel{ID: "c1", Name: "c", Type: "webhook"}))
+	for _, table := range []string{"status_pages", "notify_channels"} {
+		must(t, s.Exec(ctx, `UPDATE `+table+` SET created_at='10000-01-01T00:59:59.000000000Z'`))
+	}
+	if chs, err := s.ListNotifyChannels(ctx); err != nil || len(chs) != 1 || !chs[0].CreatedAt.IsZero() {
+		t.Errorf("channels = %+v, %v; want one with no time", chs, err)
+	}
+	must(t, s.DeleteMonitor(ctx, "m1")) // reads every page
 }

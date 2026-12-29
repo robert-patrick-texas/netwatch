@@ -57,21 +57,16 @@ func scanIncident(r scanner) (inc domain.Incident, err error) {
 // OpenIncident stores a new incident. It returns ErrNoMonitor when the monitor
 // was deleted: nothing would ever resolve the incident.
 func (s *sqlStore) OpenIncident(ctx context.Context, inc domain.Incident) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, err := s.c.insertFor(ctx, inc.MonitorID, `INSERT INTO incidents(`+incidentCols+`) SELECT ?,?,?,?,?,?,?`, ``,
-		inc.ID, inc.MonitorID, inc.OpenedAt, inc.ResolvedAt, inc.State, inc.Message, inc.DedupKey)
-	return err
+	return s.tx(ctx, func(ctx context.Context, c conn) error {
+		_, err := c.insertFor(ctx, inc.MonitorID, `INSERT INTO incidents(`+incidentCols+`) SELECT ?,?,?,?,?,?,?`, ``,
+			inc.ID, inc.MonitorID, inc.OpenedAt, inc.ResolvedAt, inc.State, inc.Message, inc.DedupKey)
+		return err
+	})
 }
 
 func (s *sqlStore) ResolveIncident(ctx context.Context, id string, at time.Time) error {
 	_, err := s.c.exec(ctx, `UPDATE incidents SET resolved_at=? WHERE id=? AND resolved_at IS NULL`, at, id)
 	return err
-}
-
-func (s *sqlStore) ListOpenIncidents(ctx context.Context) ([]domain.Incident, error) {
-	return list(ctx, s.c, scanIncident, `SELECT `+incidentCols+` FROM incidents
-WHERE resolved_at IS NULL ORDER BY opened_at, id COLLATE "C"`)
 }
 
 func (s *sqlStore) ListIncidents(ctx context.Context, id domain.MonitorID, limit int) ([]domain.Incident, error) {
@@ -158,19 +153,19 @@ func scanPage(r scanner) (sp domain.StatusPage, err error) {
 	return sp, err
 }
 
-// UpsertStatusPage stores a page as given. It waits for a DeleteMonitor that
-// runs now: that one writes back the monitor list it read.
+// UpsertStatusPage stores a page as given. It is a transaction, so that it waits
+// for a DeleteMonitor that runs now: that one writes back the monitor list it read.
 func (s *sqlStore) UpsertStatusPage(ctx context.Context, sp domain.StatusPage) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if sp.MonitorIDs == nil {
 		sp.MonitorIDs = []domain.MonitorID{} // the API shows [], not null
 	}
-	_, err := s.c.exec(ctx, `INSERT INTO status_pages(`+pageCols+`) VALUES(?,?,?,?,?,?,?,?,?)
+	return s.tx(ctx, func(ctx context.Context, c conn) error {
+		_, err := c.exec(ctx, `INSERT INTO status_pages(`+pageCols+`) VALUES(?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET slug=excluded.slug, title=excluded.title, public=excluded.public,
 branding=excluded.branding, incident_note=excluded.incident_note, monitor_ids=excluded.monitor_ids, updated_at=excluded.updated_at`,
-		sp.ID, sp.Slug, sp.Title, sp.Public, sp.Branding, sp.IncidentNote, jsonText(sp.MonitorIDs), sp.CreatedAt, sp.UpdatedAt)
-	return err
+			sp.ID, sp.Slug, sp.Title, sp.Public, sp.Branding, sp.IncidentNote, jsonText(sp.MonitorIDs), sp.CreatedAt, sp.UpdatedAt)
+		return err
+	})
 }
 
 func (s *sqlStore) GetStatusPageBySlug(ctx context.Context, slug string) (domain.StatusPage, error) {

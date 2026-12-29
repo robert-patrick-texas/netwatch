@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -77,6 +78,17 @@ func newFlagSet(errOut io.Writer) (*flag.FlagSet, *options) {
 // Without a limit, a client that never finishes them holds a connection for good.
 var readHeaderTimeout = 10 * time.Second
 
+// idleTimeout is how long a connection may stay open between two requests.
+const idleTimeout = 2 * time.Minute
+
+// retentionLimit bounds the hourly clean-up. The first one after a long stop has
+// much to delete.
+const retentionLimit = 30 * time.Minute
+
+// minutely is the time between two looks at the notices and the maintenance
+// windows. Tests make it short.
+var minutely = time.Minute
+
 // listening, when set, is called once both listeners are open. Tests use it.
 var listening func(httpAddr, sock string)
 
@@ -122,24 +134,21 @@ func run(parent context.Context, args []string, errOut io.Writer) int {
 
 	var st store.Store
 	if o.pgDSN != "" {
-		st, err = store.OpenPostgres(o.pgDSN)
-		if err != nil {
-			log.Error("postgres", "err", err)
-			return 1
-		}
-		log.Info("store backend", "backend", "postgres")
+		// Say it first: the open can wait for a lock, or take long after an upgrade.
+		log.Info("opening the database", "backend", "postgres")
+		st, err = store.OpenPostgres(parent, o.pgDSN)
 	} else {
 		dbPath := filepath.Join(o.dataDir, "netwatch.db")
+		log.Info("opening the database", "backend", "sqlite", "path", dbPath)
 		st, err = store.OpenSQLite(dbPath)
-		if err != nil {
-			log.Error("sqlite", "err", err)
-			return 1
-		}
-		log.Info("store backend", "backend", "sqlite", "path", dbPath)
+	}
+	if err != nil {
+		log.Error("the database does not open", "err", err)
+		return 1
 	}
 	defer st.Close()
 
-	if _, err := st.EnsureRootGroup(context.Background()); err != nil {
+	if _, err := st.EnsureRootGroup(parent); err != nil {
 		log.Error("root group", "err", err)
 		return 1
 	}
@@ -174,7 +183,7 @@ func run(parent context.Context, args []string, errOut io.Writer) int {
 		log.Info("trusted proxies enabled", "cidrs", o.trustedProxies)
 	}
 
-	httpSrv := &http.Server{Addr: o.httpAddr, Handler: handler, ReadHeaderTimeout: readHeaderTimeout}
+	httpSrv := &http.Server{Addr: o.httpAddr, Handler: handler, ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
 	tlsMode := "off"
 	var tlsCfg *tls.Config
 
@@ -246,6 +255,7 @@ func run(parent context.Context, args []string, errOut io.Writer) int {
 	unixSrv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: readHeaderTimeout,
+		IdleTimeout:       idleTimeout,
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			if auth.SameUser(c) {
 				return auth.WithPeerCred(ctx)
@@ -268,33 +278,38 @@ func run(parent context.Context, args []string, errOut io.Writer) int {
 		log.Warn("the next start cannot tell if this run stops cleanly", "err", err)
 	}
 	sched.Start(ctx)
-	loopDone := make(chan struct{})
-	go func() {
-		defer close(loopDone)
-		t := time.NewTicker(time.Minute)
-		defer t.Stop()
-		hour := time.NewTicker(time.Hour)
-		defer hour.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				if ids, err := svc.ExpireMaintenance(context.Background()); err != nil {
-					log.Warn("maint expiry", "err", err)
-				} else if len(ids) > 0 {
-					log.Info("cleared expired maintenance", "count", len(ids))
+	// Each job has a loop of its own, so that none waits for another one: a
+	// notice must not wait for the clean-up. The end of ctx ends a job too.
+	var jobs sync.WaitGroup
+	every := func(d time.Duration, name string, job func(context.Context) error) {
+		jobs.Go(func() {
+			t := time.NewTicker(d)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
 				}
-				if err := svc.DrainOutbox(context.Background(), apiSrv.Notifiers); err != nil {
-					log.Warn("notify drain", "err", err)
-				}
-			case <-hour.C:
-				if err := svc.RunRetention(context.Background()); err != nil {
-					log.Warn("retention", "err", err)
+				if err := job(ctx); err != nil && ctx.Err() == nil {
+					log.Warn(name, "err", err)
 				}
 			}
+		})
+	}
+	every(minutely, "maintenance expiry", func(ctx context.Context) error {
+		ids, err := svc.ExpireMaintenance(ctx)
+		if len(ids) > 0 {
+			log.Info("cleared expired maintenance", "count", len(ids))
 		}
-	}()
+		return err
+	})
+	every(minutely, "notices", func(ctx context.Context) error { return svc.DrainOutbox(ctx, apiSrv.Notifiers) })
+	every(time.Hour, "retention", func(ctx context.Context) error {
+		ctx, cancel := context.WithTimeout(ctx, retentionLimit)
+		defer cancel()
+		return svc.RunRetention(ctx)
+	})
 
 	log.Info("daemon listening",
 		"http", ln.Addr().String(), "tls", tlsMode, "sock", sock, "data", o.dataDir, "spool", spoolDir, "version", buildinfo.Version)
@@ -322,7 +337,7 @@ func run(parent context.Context, args []string, errOut io.Writer) int {
 			code = 1
 		}
 	}
-	// Stop in order: listeners, then the scheduler and the loop. The deferred
+	// Stop in order: listeners, then the jobs and the scheduler. The deferred
 	// closes of the spool, which syncs it, and of the store run last.
 	shutdownCtx, c := context.WithTimeout(context.Background(), 5*time.Second)
 	defer c()
@@ -330,7 +345,7 @@ func run(parent context.Context, args []string, errOut io.Writer) int {
 	_ = httpSrv.Shutdown(shutdownCtx)
 	_ = unixSrv.Shutdown(shutdownCtx)
 	cancel()
-	<-loopDone
+	jobs.Wait()
 	sched.Stop()
 	return code
 }

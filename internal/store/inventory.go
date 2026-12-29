@@ -20,13 +20,6 @@ ON CONFLICT(id) DO UPDATE SET name=excluded.name, tags=excluded.tags, updated_at
 	return err
 }
 
-func (s *sqlStore) ListHosts(ctx context.Context) ([]domain.Host, error) {
-	return list(ctx, s.c, func(r scanner) (h domain.Host, err error) {
-		err = r.Scan(&h.ID, &h.Name, jsonCol(&h.Tags), timeCol(&h.CreatedAt), timeCol(&h.UpdatedAt))
-		return h, err
-	}, `SELECT id,name,tags,created_at,updated_at FROM hosts ORDER BY id COLLATE "C"`)
-}
-
 const endpointCols = `id,host_id,name,target,ip_family,created_at,updated_at`
 
 func scanEndpoint(r scanner) (e domain.Endpoint, err error) {
@@ -80,7 +73,7 @@ func (s *sqlStore) ListGroups(ctx context.Context) ([]domain.Group, error) {
 // EnsureRootGroup returns the root group's ID, and creates the group when it is missing.
 func (s *sqlStore) EnsureRootGroup(ctx context.Context) (domain.GroupID, error) {
 	var id domain.GroupID
-	err := s.tx(ctx, func(c conn) error {
+	err := s.tx(ctx, func(ctx context.Context, c conn) error {
 		groups, err := listGroups(ctx, c)
 		if err != nil {
 			return err
@@ -99,7 +92,7 @@ func (s *sqlStore) EnsureRootGroup(ctx context.Context) (domain.GroupID, error) 
 
 // DeleteGroup removes a group that holds no group and no monitor.
 func (s *sqlStore) DeleteGroup(ctx context.Context, id domain.GroupID) error {
-	return s.tx(ctx, func(c conn) error {
+	return s.tx(ctx, func(ctx context.Context, c conn) error {
 		groups, err := listGroups(ctx, c)
 		if err != nil {
 			return err
@@ -162,7 +155,7 @@ func (s *sqlStore) ListMonitors(ctx context.Context) ([]domain.Monitor, error) {
 // its endpoint. The type, the pause and the maintenance stay as they are.
 func (s *sqlStore) UpdateMonitor(ctx context.Context, m domain.Monitor, ep domain.Endpoint) error {
 	now := s.Clock.Now()
-	return s.tx(ctx, func(c conn) error {
+	return s.tx(ctx, func(ctx context.Context, c conn) error {
 		if err := found(c.exec(ctx, `UPDATE monitors SET primary_group_id=?, display_groups=?, name=?, params=?,
 interval_ns=?, timeout_ns=?, spread_n=?, fail_threshold=?, recover_threshold=?, tags=?, updated_at=? WHERE id=?`,
 			m.PrimaryGroup, jsonText(m.DisplayGroups), m.Name, jsonText(m.Params), m.IntervalNs, m.TimeoutNs, m.SpreadN,
@@ -182,7 +175,7 @@ WHERE id=(SELECT endpoint_id FROM monitors WHERE id=?)`, ep.Target, ep.IPFamily,
 // Its endpoint and host go too when nothing else uses them.
 func (s *sqlStore) DeleteMonitor(ctx context.Context, id domain.MonitorID) error {
 	now := s.Clock.Now()
-	return s.tx(ctx, func(c conn) error {
+	return s.tx(ctx, func(ctx context.Context, c conn) error {
 		var endpoint domain.EndpointID
 		var host domain.HostID
 		err := c.row(ctx, `SELECT endpoint_id, COALESCE((SELECT host_id FROM endpoints WHERE id=endpoint_id),'')

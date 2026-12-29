@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"time"
 )
 
 // schema makes the tables of a new database. A column that a released version
@@ -80,9 +81,14 @@ var addedColumns = []struct{ table, col, decl string }{
 	{"notify_outbox", "dead_lettered_at", "TIMESTAMPTZ"},
 }
 
+// migrateLimit is long: an upgrade can build an index over a large table.
+const migrateLimit = time.Hour
+
 // Migrate brings the schema and the rows of an older version up to date. It
 // changes nothing in a database that is up to date.
 func (s *sqlStore) Migrate(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, migrateLimit)
+	defer cancel()
 	if _, err := s.c.exec(ctx, schema); err != nil {
 		return fmt.Errorf("schema: %w", err)
 	}
@@ -91,10 +97,26 @@ func (s *sqlStore) Migrate(ctx context.Context) error {
 			return fmt.Errorf("add %s.%s: %w", a.table, a.col, err)
 		}
 	}
-	return s.tx(ctx, func(c conn) error {
+	return s.longTx(ctx, func(ctx context.Context, c conn) error {
 		if err := c.d.upgradeData(ctx, c); err != nil {
 			return err
 		}
-		return matchExclusions(ctx, c)
+		if err := matchExclusions(ctx, c); err != nil {
+			return err
+		}
+		return endStaleIncidents(ctx, c)
 	})
+}
+
+// endStaleIncidents ends each open incident of a healthy monitor, at its last
+// check. 0.1.0 stored the state first and ended the incident in a second step,
+// which a crash could skip. Such an incident would hide the next outage: people
+// count as told of an incident that is open.
+func endStaleIncidents(ctx context.Context, c conn) error {
+	_, err := c.exec(ctx, `UPDATE incidents SET resolved_at=(SELECT last_at FROM alert_state WHERE monitor_id=incidents.monitor_id)
+WHERE resolved_at IS NULL AND EXISTS (SELECT 1 FROM alert_state WHERE monitor_id=incidents.monitor_id AND state='healthy')`)
+	if err != nil {
+		return fmt.Errorf("incidents: %w", err)
+	}
+	return nil
 }

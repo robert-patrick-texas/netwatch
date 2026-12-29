@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"time"
 
 	"netwatch/internal/domain"
@@ -32,14 +33,6 @@ min_rtt_ns=excluded.min_rtt_ns, max_rtt_ns=excluded.max_rtt_ns, hist=excluded.hi
 end_at=excluded.end_at`,
 		b.MonitorID, b.Kind, b.Start, b.End, b.Sent, b.OK, b.Lost, b.SumRTTNs, b.MinRTTNs, b.MaxRTTNs, jsonText(b.Hist), b.SampleCount)
 	return err
-}
-
-// MergeRollup adds b to the stored bucket with the same monitor, kind and start.
-// For a 1m bucket whose 15m window is already compacted, it adds b to that
-// 15m bucket too, so a late write does not leave the 15m bucket short.
-// Both writes are one transaction.
-func (s *sqlStore) MergeRollup(ctx context.Context, b domain.LatencyBucket) error {
-	return s.tx(ctx, func(c conn) error { return mergeWithWindow(ctx, c, b) })
 }
 
 // mergeWithWindow merges b, and for a 1m bucket also its compacted 15m window.
@@ -80,11 +73,10 @@ func (s *sqlStore) ListBuckets(ctx context.Context, id domain.MonitorID, kind do
 	return listBuckets(ctx, s.c, id, kind, from, to)
 }
 
-// Compact15m rebuilds the 15m bucket that holds t from its 1m buckets. It
-// overwrites the stored one, so a second run changes nothing.
-func (s *sqlStore) Compact15m(ctx context.Context, id domain.MonitorID, t time.Time) error {
-	return s.tx(ctx, func(c conn) error {
-		start, end := rollup.Align15m(t)
+// compact15m builds the 15m bucket that starts at start from its 1m buckets.
+func (s *sqlStore) compact15m(ctx context.Context, id domain.MonitorID, start time.Time) error {
+	return s.tx(ctx, func(ctx context.Context, c conn) error {
+		start, end := rollup.Align15m(start)
 		ones, err := listBuckets(ctx, c, id, domain.Bucket1m, start, end)
 		if err != nil {
 			return err
@@ -102,18 +94,19 @@ func (s *sqlStore) Compact15m(ctx context.Context, id domain.MonitorID, t time.T
 
 // PurgeRetention deletes old raw observations and buckets past retention windows,
 // and the exclusions that ended before the longest history.
-// Before it deletes 1m buckets, it builds any missing 15m bucket from them, so
-// a downtime longer than the 1m retention loses no 15m history.
+// Before it deletes 1m buckets, it builds each 15m bucket that is missing. So a
+// downtime longer than the 1m retention loses no 15m history.
 func (s *sqlStore) PurgeRetention(ctx context.Context, now time.Time) error {
 	if _, err := s.c.exec(ctx, `DELETE FROM observations WHERE finished_at < ?`, now.Add(-domain.RawRetention)); err != nil {
 		return err
 	}
-	cut1m := now.Add(-domain.Bucket1mRetain)
-	if err := s.compactBeforePurge(ctx, cut1m); err != nil {
+	// A window that ended less than 2 minutes ago can still get a late result.
+	open, _ := rollup.Align15m(now.Add(-2 * time.Minute))
+	if err := s.compactMissing(ctx, open); err != nil {
 		return err
 	}
 	const purgeBuckets = `DELETE FROM latency_buckets WHERE kind=? AND start_at < ?`
-	if _, err := s.c.exec(ctx, purgeBuckets, domain.Bucket1m, cut1m); err != nil {
+	if _, err := s.c.exec(ctx, purgeBuckets, domain.Bucket1m, now.Add(-domain.Bucket1mRetain)); err != nil {
 		return err
 	}
 	cut15m := now.Add(-domain.Bucket15mRetain)
@@ -124,34 +117,49 @@ func (s *sqlStore) PurgeRetention(ctx context.Context, now time.Time) error {
 	return err
 }
 
-// compactBeforePurge builds the missing 15m bucket of each window that has
-// 1m buckets older than cut.
-func (s *sqlStore) compactBeforePurge(ctx context.Context, cut time.Time) error {
-	type window struct {
-		id    domain.MonitorID
-		start time.Time
-	}
-	wins, err := list(ctx, s.c, func(r scanner) (w window, err error) {
-		err = r.Scan(&w.id, timeCol(&w.start))
-		w.start, _ = rollup.Align15m(w.start)
-		return w, err
-	}, `SELECT DISTINCT monitor_id, start_at FROM latency_buckets WHERE kind=? AND start_at < ?`, domain.Bucket1m, cut)
+// compactMissing builds the 15m bucket of each window before open that has 1m
+// buckets and no 15m bucket. It leaves one that is there alone: some of its 1m
+// buckets may be gone. It takes one monitor at a time, and reads the times only.
+func (s *sqlStore) compactMissing(ctx context.Context, open time.Time) error {
+	monitors, err := list(ctx, s.c, func(r scanner) (id domain.MonitorID, err error) {
+		err = r.Scan(&id)
+		return id, err
+	}, `SELECT id FROM monitors ORDER BY id COLLATE "C"`)
 	if err != nil {
 		return err
 	}
-	seen := map[window]bool{}
-	for _, w := range wins {
-		if seen[w] {
-			continue
-		}
-		seen[w] = true
-		_, err := getBucket(ctx, s.c, w.id, domain.Bucket15m, w.start)
-		if errors.Is(err, sql.ErrNoRows) {
-			err = s.Compact15m(ctx, w.id, w.start)
-		}
+	for _, id := range monitors {
+		ones, err := bucketStarts(ctx, s.c, id, domain.Bucket1m, time.Time{}, open)
 		if err != nil {
 			return err
 		}
+		if len(ones) == 0 {
+			continue
+		}
+		for i, t := range ones {
+			ones[i], _ = rollup.Align15m(t)
+		}
+		windows := slices.Compact(ones)
+		built, err := bucketStarts(ctx, s.c, id, domain.Bucket15m, windows[0], open)
+		if err != nil {
+			return err
+		}
+		for _, w := range windows {
+			if _, ok := slices.BinarySearchFunc(built, w, time.Time.Compare); ok {
+				continue
+			}
+			if err := s.compact15m(ctx, id, w); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
+}
+
+// bucketStarts returns the starts of a monitor's buckets in [from, to), in order.
+func bucketStarts(ctx context.Context, c conn, id domain.MonitorID, kind domain.BucketKind, from, to time.Time) ([]time.Time, error) {
+	return list(ctx, c, func(r scanner) (t time.Time, err error) {
+		err = r.Scan(timeCol(&t))
+		return t, err
+	}, `SELECT start_at FROM latency_buckets WHERE monitor_id=? AND kind=? AND start_at>=? AND start_at<? ORDER BY start_at`, id, kind, from, to)
 }

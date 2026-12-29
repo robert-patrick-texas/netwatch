@@ -101,9 +101,9 @@ func TestMaintenanceAllowsResolve(t *testing.T) {
 	if err := svc.HandleStateChange(ctx, svc.Store, m, domain.StateChange{Prev: domain.StateHealthy, Next: domain.StateDown, Message: "fail", At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	open, err := st.ListOpenIncidents(ctx)
-	if err != nil || len(open) != 1 {
-		t.Fatalf("expected 1 open incident: %v %+v", err, open)
+	incs, err := svc.ListIncidents(ctx, m.ID, 10)
+	if err != nil || len(incs) != 1 || incs[0].ResolvedAt != nil {
+		t.Fatalf("expected 1 open incident: %v %+v", err, incs)
 	}
 	until := time.Now().UTC().Add(time.Hour)
 	if err := st.SetMaintenance(ctx, m.ID, &until); err != nil {
@@ -113,12 +113,8 @@ func TestMaintenanceAllowsResolve(t *testing.T) {
 	if err := svc.HandleStateChange(ctx, svc.Store, m2, domain.StateChange{Prev: domain.StateDown, Next: domain.StateHealthy, Message: "ok", At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	open, err = st.ListOpenIncidents(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(open) != 0 {
-		t.Fatalf("recovery under maintenance must resolve incidents, got %+v", open)
+	if incs, err = svc.ListIncidents(ctx, m.ID, 10); err != nil || len(incs) != 1 || incs[0].ResolvedAt == nil {
+		t.Fatalf("recovery under maintenance must resolve incidents, got %+v %v", incs, err)
 	}
 }
 
@@ -175,7 +171,7 @@ func TestSSEEmitsSnapshotAndStale(t *testing.T) {
 	}
 	// Observation older than 2× interval → collector stall once SSE ticks.
 	old := time.Now().UTC().Add(-45 * time.Second)
-	if err := st.ApplyObservation(ctx, domain.Observation{
+	if _, err := st.ApplyObservation(ctx, domain.Observation{
 		ID: domain.ObservationID(domain.NewID()), MonitorID: m.ID,
 		StartedAt: old.Add(-time.Millisecond), FinishedAt: old,
 		Outcome: domain.OutcomeOK, Sent: 1, OK: 1,
@@ -237,7 +233,7 @@ func TestSSEHealthyNotStale(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	if err := st.ApplyObservation(ctx, domain.Observation{
+	if _, err := st.ApplyObservation(ctx, domain.Observation{
 		ID: domain.ObservationID(domain.NewID()), MonitorID: m.ID,
 		StartedAt: now.Add(-time.Millisecond), FinishedAt: now,
 		Outcome: domain.OutcomeOK, Sent: 1, OK: 1,

@@ -3,8 +3,11 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -17,6 +20,9 @@ type SQLite struct{ sqlStore }
 
 // OpenSQLite opens the database file, and creates it when it is missing.
 func OpenSQLite(path string) (*SQLite, error) {
+	if err := keepPrivate(path); err != nil {
+		return nil, fmt.Errorf("sqlite: %w", err)
+	}
 	// The settings belong to a connection, not to the file. In the DSN they
 	// hold for each connection that database/sql opens, also a later one.
 	// synchronous is FULL, as the spool drops a result that the database has:
@@ -29,10 +35,30 @@ func OpenSQLite(path string) (*SQLite, error) {
 	}
 	db.SetMaxOpenConns(1)
 	s := &SQLite{}
-	if err := s.open(db, sqliteDialect{}); err != nil {
+	if err := s.open(context.Background(), db, sqliteDialect{}); err != nil {
 		return nil, fmt.Errorf("sqlite: %w", err)
 	}
 	return s, nil
+}
+
+// keepPrivate lets only the owner and the group read the database, whatever the
+// mode of its directory: it holds passwords and API keys. SQLite gives the files
+// that it makes beside a database the mode of the database.
+func keepPrivate(path string) error {
+	const mode = 0o640
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, mode)
+	if err == nil {
+		return f.Close()
+	}
+	if !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		if fi, err := os.Stat(p); err == nil && fi.Mode().Perm()&^mode != 0 {
+			_ = os.Chmod(p, fi.Mode().Perm()&mode) // no reason to refuse a start: the file can be another user's
+		}
+	}
+	return nil
 }
 
 // sqlTimeFormat is the text form of every time the SQLite backend stores.

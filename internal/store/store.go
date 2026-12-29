@@ -23,7 +23,6 @@ type Store interface {
 
 	// Inventory.
 	UpsertHost(ctx context.Context, h domain.Host) error
-	ListHosts(ctx context.Context) ([]domain.Host, error)
 	UpsertEndpoint(ctx context.Context, e domain.Endpoint) error
 	GetEndpoint(ctx context.Context, id domain.EndpointID) (domain.Endpoint, error)
 	ListEndpoints(ctx context.Context) ([]domain.Endpoint, error)
@@ -49,10 +48,9 @@ type Store interface {
 
 	// Results. A write for a monitor that does not exist stores nothing and
 	// returns ErrNoMonitor.
-	ApplyObservation(ctx context.Context, obs domain.Observation) error
-	// ApplyObservationRollup also merges b, in one transaction, only when obs
-	// is new. It reports whether obs was new.
-	ApplyObservationRollup(ctx context.Context, obs domain.Observation, b domain.LatencyBucket) (bool, error)
+	// ApplyObservation also adds obs to its latency bucket. One that is stored
+	// already changes nothing. It reports whether obs was new.
+	ApplyObservation(ctx context.Context, obs domain.Observation) (bool, error)
 	ListObservations(ctx context.Context, id domain.MonitorID, limit int) ([]domain.Observation, error)
 	ListObservationsBetween(ctx context.Context, id domain.MonitorID, from, to time.Time) ([]domain.Observation, error)
 	ListObservationsBefore(ctx context.Context, id domain.MonitorID, t time.Time, limit int) ([]domain.Observation, error)
@@ -64,9 +62,9 @@ type Store interface {
 	ListAlertStates(ctx context.Context) ([]domain.AlertState, error)
 
 	// History.
-	MergeRollup(ctx context.Context, b domain.LatencyBucket) error
 	ListBuckets(ctx context.Context, id domain.MonitorID, kind domain.BucketKind, from, to time.Time) ([]domain.LatencyBucket, error)
-	Compact15m(ctx context.Context, id domain.MonitorID, t time.Time) error
+	// PurgeRetention deletes what is too old. Before that, it builds the 15m
+	// bucket of each window that is over and has none.
 	PurgeRetention(ctx context.Context, now time.Time) error
 
 	// API tokens.
@@ -80,7 +78,6 @@ type Store interface {
 	OpenIncident(ctx context.Context, inc domain.Incident) error
 	ResolveIncident(ctx context.Context, id string, at time.Time) error
 	FindOpenIncident(ctx context.Context, id domain.MonitorID) (domain.Incident, error)
-	ListOpenIncidents(ctx context.Context) ([]domain.Incident, error)
 	ListIncidents(ctx context.Context, id domain.MonitorID, limit int) ([]domain.Incident, error)
 
 	// Notifications.

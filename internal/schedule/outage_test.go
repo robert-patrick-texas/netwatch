@@ -76,7 +76,7 @@ func on(method string, err error) func(string, domain.MonitorID) error {
 // refuse fails each result of one monitor.
 func refuse(id domain.MonitorID, err error) func(string, domain.MonitorID) error {
 	return func(method string, m domain.MonitorID) error {
-		if m == id && method == "ApplyObservationRollup" {
+		if m == id && method == "ApplyObservation" {
 			return err
 		}
 		return nil
@@ -119,11 +119,11 @@ func (s faultStore) GetEndpoint(ctx context.Context, id domain.EndpointID) (doma
 	return s.Store.GetEndpoint(ctx, id)
 }
 
-func (s faultStore) ApplyObservationRollup(ctx context.Context, obs domain.Observation, b domain.LatencyBucket) (bool, error) {
-	if err := s.f.at("ApplyObservationRollup", obs.MonitorID); err != nil {
+func (s faultStore) ApplyObservation(ctx context.Context, obs domain.Observation) (bool, error) {
+	if err := s.f.at("ApplyObservation", obs.MonitorID); err != nil {
 		return false, err
 	}
-	return s.Store.ApplyObservationRollup(ctx, obs, b)
+	return s.Store.ApplyObservation(ctx, obs)
 }
 
 func (s faultStore) GetAlertState(ctx context.Context, id domain.MonitorID) (domain.AlertState, error) {
@@ -415,7 +415,7 @@ func TestOutageEndsAKnownIncident(t *testing.T) {
 // TestCrashAtEachStepCountsOnce kills the daemon at each step of the result
 // that takes a monitor down: a new result, and one that waited in the spool.
 func TestCrashAtEachStepCountsOnce(t *testing.T) {
-	steps := []string{"begin", "ApplyObservationRollup", "GetAlertState", "PutAlertState", "FindOpenIncident",
+	steps := []string{"begin", "ApplyObservation", "GetAlertState", "PutAlertState", "FindOpenIncident",
 		"OpenIncident", "EnqueueOutbox", "commit", "committed"}
 	for _, step := range steps {
 		for _, waited := range []bool{false, true} {
@@ -493,7 +493,7 @@ func TestRefusedResultIsSetAside(t *testing.T) {
 	r.f.set(refuse("bad", errRefused))
 	r.kept("bad", fail)
 	r.f.set(func(method string, m domain.MonitorID) error { // from now on, only that record is refused
-		if method == "ApplyObservationRollup" && m == "bad" && r.sp.Checkpoint().Rejected == 0 {
+		if method == "ApplyObservation" && m == "bad" && r.sp.Checkpoint().Rejected == 0 {
 			return errRefused
 		}
 		return nil
@@ -631,11 +631,11 @@ func (s refusing) InTx(ctx context.Context, fn func(store.Store) error) error {
 	return s.Store.InTx(ctx, func(tx store.Store) error { return fn(refusing{tx, s.id}) })
 }
 
-func (s refusing) ApplyObservationRollup(ctx context.Context, obs domain.Observation, b domain.LatencyBucket) (bool, error) {
+func (s refusing) ApplyObservation(ctx context.Context, obs domain.Observation) (bool, error) {
 	if obs.ID == s.id {
 		return false, errRefused
 	}
-	return s.Store.ApplyObservationRollup(ctx, obs, b)
+	return s.Store.ApplyObservation(ctx, obs)
 }
 
 // TestDatabaseFaultNeverSetsAResultAside keeps the database broken for 8 hours,
@@ -647,7 +647,7 @@ func TestDatabaseFaultNeverSetsAResultAside(t *testing.T) {
 	}{
 		"down for all":                           {every(errDown), false},
 		"unknown error for all":                  {every(errors.New("something is wrong")), false},
-		"unknown error for every write":          {on("ApplyObservationRollup", errors.New("something is wrong")), false},
+		"unknown error for every write":          {on("ApplyObservation", errors.New("something is wrong")), false},
 		"one monitor is locked, others go on":    {refuse("bad", context.DeadlineExceeded), true},
 		"disk full for one, room for the others": {refuse("bad", fmt.Errorf("write: %w", syscall.ENOSPC)), true},
 	}
@@ -693,7 +693,7 @@ func TestFaultsOfAFewMonitorsDoNotHoldTheOthers(t *testing.T) {
 	r.f.set(nil)
 	r.sched.Replay(bg)
 	r.f.set(func(method string, m domain.MonitorID) error {
-		if method == "ApplyObservationRollup" && slices.Contains(locked, m) {
+		if method == "ApplyObservation" && slices.Contains(locked, m) {
 			return context.DeadlineExceeded
 		}
 		return nil

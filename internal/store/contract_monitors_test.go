@@ -10,7 +10,6 @@ import (
 
 	"netwatch/internal/clock"
 	"netwatch/internal/domain"
-	"netwatch/internal/rollup"
 	"netwatch/internal/store"
 )
 
@@ -97,10 +96,7 @@ func caseDeleteMonitor(t *testing.T, st fullStore) {
 	}
 	for id, ep := range map[domain.MonitorID]domain.EndpointID{"m1": "e1", "m2": "e1", "m3": "e3", "m4": "e4"} {
 		must(t, st.UpsertMonitor(ctx, domain.Monitor{ID: id, EndpointID: ep, PrimaryGroup: "g1", Name: string(id), Type: domain.CheckICMP}))
-		o := obsAt("o-"+string(id), id, base)
-		s, e := rollup.Align1m(base)
-		_, err := st.ApplyObservationRollup(ctx, o, rollup.FromObservation(id, s, e, o))
-		must(t, err)
+		apply(t, st, obsAt("o-"+string(id), id, base))
 		must(t, st.PutAlertState(ctx, domain.AlertState{MonitorID: id, State: domain.StateDown}))
 		must(t, st.OpenIncident(ctx, domain.Incident{ID: "i-" + string(id), MonitorID: id, OpenedAt: base, State: domain.StateDown}))
 		must(t, st.SetPaused(ctx, id, true))
@@ -159,14 +155,9 @@ func caseDeleteMonitor(t *testing.T, st fullStore) {
 // A write for a monitor that is being deleted must leave no rows. Each kind of
 // write runs on its own, so none of them hides behind the lock of another.
 func caseDeleteDuringChecks(t *testing.T, st fullStore) {
-	s, e := rollup.Align1m(base)
 	writes := map[string]func(mon domain.MonitorID, id string) error{
 		"ApplyObservation": func(mon domain.MonitorID, id string) error {
-			return st.ApplyObservation(ctx, obsAt(id, mon, base))
-		},
-		"ApplyObservationRollup": func(mon domain.MonitorID, id string) error {
-			o := obsAt(id, mon, base)
-			_, err := st.ApplyObservationRollup(ctx, o, rollup.FromObservation(mon, s, e, o))
+			_, err := st.ApplyObservation(ctx, obsAt(id, mon, base))
 			return err
 		},
 		"PutAlertState": func(mon domain.MonitorID, _ string) error {
@@ -272,14 +263,12 @@ func caseDeleteGroup(t *testing.T, st fullStore) {
 }
 
 func caseNoMonitor(t *testing.T, st fullStore) {
-	o := obsAt("o1", "gone", base)
-	s, e := rollup.Align1m(base)
-	isNew, err := st.ApplyObservationRollup(ctx, o, rollup.FromObservation("gone", s, e, o))
-	if isNew || !errors.Is(err, store.ErrNoMonitor) {
-		t.Errorf("ApplyObservationRollup = %v, %v; want ErrNoMonitor", isNew, err)
+	isNew, err := st.ApplyObservation(ctx, obsAt("o1", "gone", base))
+	if isNew {
+		t.Error("ApplyObservation says that the result is new")
 	}
 	for name, err := range map[string]error{
-		"ApplyObservation": st.ApplyObservation(ctx, o),
+		"ApplyObservation": err,
 		"PutAlertState":    st.PutAlertState(ctx, domain.AlertState{MonitorID: "gone", State: domain.StateDown}),
 		"OpenIncident":     st.OpenIncident(ctx, domain.Incident{ID: "i1", MonitorID: "gone", OpenedAt: base}),
 	} {
@@ -400,9 +389,9 @@ func caseObservationsBetween(t *testing.T, st fullStore) {
 	seedMonitor(t, st, "m2")
 	for id, at := range map[string]time.Duration{"before": -time.Microsecond, "at-from": 0, "a": time.Second, "B": time.Second,
 		"half": 1500 * time.Millisecond, "at-to": 2 * time.Second} {
-		must(t, st.ApplyObservation(ctx, obsAt(id, "m1", base.Add(at))))
+		apply(t, st, obsAt(id, "m1", base.Add(at)))
 	}
-	must(t, st.ApplyObservation(ctx, obsAt("other", "m2", base.Add(time.Second))))
+	apply(t, st, obsAt("other", "m2", base.Add(time.Second)))
 	list, err := st.ListObservationsBetween(ctx, "m1", base.In(zone), base.Add(2*time.Second))
 	must(t, err)
 	if got := obsIDs(list); !reflect.DeepEqual(got, []string{"at-from", "B", "a", "half"}) {

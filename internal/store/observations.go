@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"netwatch/internal/domain"
+	"netwatch/internal/rollup"
 )
 
 // obsCols leaves out jitter_ns, which is NULL in the rows of old versions.
@@ -26,7 +27,7 @@ func scanObservation(r scanner) (o domain.Observation, err error) {
 
 // insertFor runs an INSERT ... SELECT for a monitor, only when the monitor
 // exists, and reports whether it wrote a row. It returns ErrNoMonitor when the
-// monitor was deleted. The caller holds mu, so no delete runs in between.
+// monitor was deleted. It runs in a transaction, so no delete comes in between.
 func (c conn) insertFor(ctx context.Context, id domain.MonitorID, insert, onConflict string, args ...any) (bool, error) {
 	n, err := c.exec(ctx, insert+` WHERE EXISTS (SELECT 1 FROM monitors WHERE id=?) `+onConflict, append(args, id)...)
 	if err != nil || n > 0 {
@@ -49,25 +50,17 @@ SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?`, `ON CONFLICT(id) DO NOTHING`,
 		obs.HTTPStatus, obs.ResolvedIP, obs.CollectorSelf, obs.JitterNs)
 }
 
-// ApplyObservation stores obs. One that is already stored changes nothing.
-func (s *sqlStore) ApplyObservation(ctx context.Context, obs domain.Observation) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, err := insertObservation(ctx, s.c, obs)
-	return err
-}
-
-// ApplyObservationRollup stores obs and, only when obs is new, merges b as
-// MergeRollup does. It is one transaction, so a replay of an observation that
-// is already stored changes no bucket: rollups count each observation once.
-// It reports whether obs was new.
-func (s *sqlStore) ApplyObservationRollup(ctx context.Context, obs domain.Observation, b domain.LatencyBucket) (bool, error) {
+// ApplyObservation stores obs and, only when obs is new, adds it to its 1m
+// bucket. It is one transaction, so an observation that is already stored
+// changes nothing: the buckets count each one once. It reports whether obs was new.
+func (s *sqlStore) ApplyObservation(ctx context.Context, obs domain.Observation) (bool, error) {
 	var isNew bool
-	err := s.tx(ctx, func(c conn) (err error) {
+	err := s.tx(ctx, func(ctx context.Context, c conn) (err error) {
 		if isNew, err = insertObservation(ctx, c, obs); err != nil || !isNew {
 			return err
 		}
-		return mergeWithWindow(ctx, c, b)
+		start, end := rollup.Align1m(obs.FinishedAt)
+		return mergeWithWindow(ctx, c, rollup.FromObservation(obs.MonitorID, start, end, obs))
 	})
 	return isNew && err == nil, err
 }
@@ -131,11 +124,11 @@ func (s *sqlStore) ListAlertStates(ctx context.Context) ([]domain.AlertState, er
 // PutAlertState stores a monitor's state. It returns ErrNoMonitor when the
 // monitor was deleted.
 func (s *sqlStore) PutAlertState(ctx context.Context, st domain.AlertState) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, err := s.c.insertFor(ctx, st.MonitorID, `INSERT INTO alert_state(monitor_id,state,consecutive_fail,consecutive_ok,last_outcome,last_at,updated_at)
+	return s.tx(ctx, func(ctx context.Context, c conn) error {
+		_, err := c.insertFor(ctx, st.MonitorID, `INSERT INTO alert_state(monitor_id,state,consecutive_fail,consecutive_ok,last_outcome,last_at,updated_at)
 SELECT ?,?,?,?,?,?,?`, `ON CONFLICT(monitor_id) DO UPDATE SET state=excluded.state, consecutive_fail=excluded.consecutive_fail,
 consecutive_ok=excluded.consecutive_ok, last_outcome=excluded.last_outcome, last_at=excluded.last_at, updated_at=excluded.updated_at`,
-		st.MonitorID, st.State, st.ConsecutiveFail, st.ConsecutiveOK, st.LastOutcome, st.LastAt, st.UpdatedAt)
-	return err
+			st.MonitorID, st.State, st.ConsecutiveFail, st.ConsecutiveOK, st.LastOutcome, st.LastAt, st.UpdatedAt)
+		return err
+	})
 }

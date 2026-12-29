@@ -230,7 +230,7 @@ func TestSQLiteRoundTrip(t *testing.T) {
 	if err := s.UpsertMonitor(ctx, domain.Monitor{ID: "m1"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ApplyObservation(ctx, domain.Observation{ID: "o1", MonitorID: "m1", FinishedAt: now, Outcome: domain.OutcomeOK, Sent: 1, OK: 1}); err != nil {
+	if _, err := s.ApplyObservation(ctx, domain.Observation{ID: "o1", MonitorID: "m1", FinishedAt: now, Outcome: domain.OutcomeOK, Sent: 1, OK: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {

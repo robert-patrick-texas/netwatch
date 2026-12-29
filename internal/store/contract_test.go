@@ -6,14 +6,13 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
 
 	"netwatch/internal/clock"
 	"netwatch/internal/domain"
@@ -35,8 +34,12 @@ import (
 type fullStore interface {
 	store.Store
 	Exec(ctx context.Context, q string, args ...any) error
+	ExecTx(ctx context.Context, q string) error
 	Count(ctx context.Context, q string, args ...any) (int, error)
 	SetClock(c clock.Clock)
+	MergeRollup(ctx context.Context, b domain.LatencyBucket) error
+	Compact15m(ctx context.Context, id domain.MonitorID, t time.Time) error
+	DB() *sql.DB
 }
 
 var (
@@ -70,7 +73,7 @@ func backends(t *testing.T) []backend {
 	}
 	connStr := pgTestDatabase(t, dsn)
 	return []backend{sqlite, {"postgres", func(t *testing.T) fullStore {
-		p, err := store.OpenPostgres(connStr)
+		p, err := store.OpenPostgres(ctx, connStr)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -113,14 +116,13 @@ func pgTestDatabase(t *testing.T, dsn string) string {
 			t.Errorf("drop %s: %v", name, err)
 		}
 	})
-	cfg, err := pgx.ParseConfig(dsn)
-	if err != nil {
-		t.Fatal(err)
+	if strings.Contains(dsn, "://") {
+		u, err := url.Parse(dsn)
+		must(t, err)
+		u.Path = "/" + name
+		return u.String()
 	}
-	cfg.Database = name
-	connStr := stdlib.RegisterConnConfig(cfg)
-	t.Cleanup(func() { stdlib.UnregisterConnConfig(connStr) })
-	return connStr
+	return dsn + " dbname=" + name // the last one counts
 }
 
 func TestBackendContract(t *testing.T) {
@@ -138,7 +140,8 @@ func TestBackendContract(t *testing.T) {
 		{"retention", caseRetention},
 		{"compaction", caseCompaction},
 		{"purge_after_long_downtime", casePurgeAfterLongDowntime},
-		{"apply_observation_rollup_once", caseApplyObservationRollupOnce},
+		{"purge_builds_whole_windows", casePurgeBuildsWholeWindows},
+		{"apply_observation_once", caseApplyObservationOnce},
 		{"tokens", caseTokens},
 		{"incidents", caseIncidents},
 		{"notify_channels", caseNotifyChannels},
@@ -188,6 +191,12 @@ func sameTime(t *testing.T, what string, got, want time.Time) {
 	}
 }
 
+func apply(t *testing.T, st fullStore, o domain.Observation) {
+	t.Helper()
+	_, err := st.ApplyObservation(ctx, o)
+	must(t, err)
+}
+
 func seedMonitor(t *testing.T, st fullStore, id domain.MonitorID) {
 	t.Helper()
 	must(t, st.UpsertMonitor(ctx, domain.Monitor{
@@ -203,19 +212,16 @@ func caseInventory(t *testing.T, st fullStore) {
 	}
 	later := created.Add(time.Hour)
 	must(t, st.UpsertHost(ctx, domain.Host{ID: "h2", Name: "renamed", CreatedAt: later, UpdatedAt: later}))
-	hosts, err := st.ListHosts(ctx)
-	must(t, err)
-	if len(hosts) != 2 || hosts[0].ID != "h1" || hosts[1].ID != "h2" {
-		t.Fatalf("hosts = %+v, want h1, h2", hosts)
+	// No code reads the hosts yet. An upsert keeps created_at.
+	for q, want := range map[string]int{
+		`SELECT count(*) FROM hosts`: 2,
+		`SELECT count(*) FROM hosts WHERE id='h1' AND tags='["lab"]' AND created_at=updated_at`:                 1,
+		`SELECT count(*) FROM hosts WHERE id='h2' AND name='renamed' AND tags='null' AND created_at<updated_at`: 1,
+	} {
+		if n, err := st.Count(ctx, q); err != nil || n != want {
+			t.Errorf("%s: %d %v, want %d", q, n, err, want)
+		}
 	}
-	if hosts[1].Name != "renamed" || hosts[1].Tags != nil {
-		t.Errorf("updated host = %+v", hosts[1])
-	}
-	if !reflect.DeepEqual(hosts[0].Tags, []string{"lab"}) {
-		t.Errorf("tags = %v", hosts[0].Tags)
-	}
-	sameTime(t, "host created_at", hosts[1].CreatedAt, created) // an upsert keeps created_at
-	sameTime(t, "host updated_at", hosts[1].UpdatedAt, later)
 
 	for _, id := range []domain.EndpointID{"e2", "e1"} {
 		must(t, st.UpsertEndpoint(ctx, domain.Endpoint{ID: id, HostID: "h1", Name: "ep", Target: "192.0.2.1", IPFamily: domain.IPAny, CreatedAt: created, UpdatedAt: created}))
@@ -368,14 +374,14 @@ func caseObservations(t *testing.T, st fullStore) {
 		Sent: 4, OK: 2, Timeouts: 2, NeverAttempted: 1, RTTsNs: []int64{1_000_000, 2_000_000}, JitterNs: 500,
 		HTTPStatus: 503, ResolvedIP: "2001:db8::1", CollectorSelf: true,
 	}
-	must(t, st.ApplyObservation(ctx, full))
-	must(t, st.ApplyObservation(ctx, full)) // a replay is ignored
-	must(t, st.ApplyObservation(ctx, obsAt("o2", "m1", base.Add(500*time.Millisecond))))
-	must(t, st.ApplyObservation(ctx, obsAt("o3", "m1", base.Add(250*time.Millisecond))))
-	must(t, st.ApplyObservation(ctx, obsAt("o4", "m1", base.Add(-time.Second))))
-	must(t, st.ApplyObservation(ctx, obsAt("t-a", "m1", base.Add(-2*time.Second))))
-	must(t, st.ApplyObservation(ctx, obsAt("t-b", "m1", base.Add(-2*time.Second))))
-	must(t, st.ApplyObservation(ctx, obsAt("other", "m2", base)))
+	apply(t, st, full)
+	apply(t, st, full) // a replay is ignored
+	apply(t, st, obsAt("o2", "m1", base.Add(500*time.Millisecond)))
+	apply(t, st, obsAt("o3", "m1", base.Add(250*time.Millisecond)))
+	apply(t, st, obsAt("o4", "m1", base.Add(-time.Second)))
+	apply(t, st, obsAt("t-a", "m1", base.Add(-2*time.Second)))
+	apply(t, st, obsAt("t-b", "m1", base.Add(-2*time.Second)))
+	apply(t, st, obsAt("other", "m2", base))
 
 	list, err := st.ListObservations(ctx, "m1", 10)
 	must(t, err)
@@ -411,7 +417,7 @@ func caseObservations(t *testing.T, st fullStore) {
 func caseObservationDefaultLimit(t *testing.T, st fullStore) {
 	seedMonitor(t, st, "m1")
 	for i := 0; i < 51; i++ {
-		must(t, st.ApplyObservation(ctx, obsAt(string(rune('A'+i/26))+string(rune('a'+i%26)), "m1", base.Add(time.Duration(i)*time.Second))))
+		apply(t, st, obsAt(string(rune('A'+i/26))+string(rune('a'+i%26)), "m1", base.Add(time.Duration(i)*time.Second)))
 	}
 	list, err := st.ListObservations(ctx, "m1", 0)
 	must(t, err)
@@ -459,7 +465,7 @@ func caseListLatest(t *testing.T, st fullStore) {
 		if edit != nil {
 			edit(&o)
 		}
-		must(t, st.ApplyObservation(ctx, o))
+		apply(t, st, o)
 	}
 	put("a4", "m1", 3*time.Minute, domain.OutcomeTimeout, func(o *domain.Observation) {
 		o.Message, o.RTTsNs, o.JitterNs, o.CollectorSelf = "slow, very", []int64{7, 8}, 9, true
@@ -535,8 +541,8 @@ func caseRetention(t *testing.T, st fullStore) {
 	seedMonitor(t, st, "m1")
 	now := base.Add(123 * time.Millisecond)
 	rawCut := now.Add(-domain.RawRetention)
-	must(t, st.ApplyObservation(ctx, obsAt("keep", "m1", rawCut)))
-	must(t, st.ApplyObservation(ctx, obsAt("drop", "m1", rawCut.Add(-time.Microsecond))))
+	apply(t, st, obsAt("keep", "m1", rawCut))
+	apply(t, st, obsAt("drop", "m1", rawCut.Add(-time.Microsecond)))
 	put := func(kind domain.BucketKind, start time.Time) {
 		t.Helper()
 		must(t, st.MergeRollup(ctx, domain.LatencyBucket{MonitorID: "m1", Kind: kind, Start: start, End: start.Add(time.Minute), Sent: 1, SampleCount: 1}))
@@ -568,12 +574,13 @@ func caseRetention(t *testing.T, st fullStore) {
 	if got := obsIDs(list); !reflect.DeepEqual(got, []string{"keep"}) {
 		t.Errorf("raw after purge = %v, want [keep]", got)
 	}
-	ones, err := st.ListBuckets(ctx, "m1", domain.Bucket1m, base.Add(-500*24*time.Hour), now)
+	// The buckets of the two results are newer than these.
+	ones, err := st.ListBuckets(ctx, "m1", domain.Bucket1m, base.Add(-500*24*time.Hour), rawCut.Add(-time.Hour))
 	must(t, err)
 	if len(ones) != 1 || !ones[0].Start.Equal(cut1.Add(time.Minute)) {
 		t.Errorf("1m after purge = %+v", ones)
 	}
-	fifteens, err := st.ListBuckets(ctx, "m1", domain.Bucket15m, base.Add(-500*24*time.Hour), now)
+	fifteens, err := st.ListBuckets(ctx, "m1", domain.Bucket15m, base.Add(-500*24*time.Hour), rawCut.Add(-time.Hour))
 	must(t, err)
 	// The 1m window at the cut had no 15m bucket: the purge built it first.
 	built, _ := rollup.Align15m(cut1)
@@ -633,6 +640,7 @@ func caseCompaction(t *testing.T, st fullStore) {
 // After a downtime longer than the 1m retention, the last windows before the
 // stop were never compacted. The purge builds their 15m buckets first.
 func casePurgeAfterLongDowntime(t *testing.T, st fullStore) {
+	seedMonitor(t, st, "m1")
 	stop := time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC)
 	for _, m := range []time.Duration{-16 * time.Minute, -2 * time.Minute, -time.Minute} {
 		must(t, st.MergeRollup(ctx, bucket1m("m1", stop.Add(m), 1_000_000)))
@@ -662,26 +670,55 @@ func casePurgeAfterLongDowntime(t *testing.T, st fullStore) {
 	sameTime(t, "window start", fifteens[1].Start, stop.Add(-15*time.Minute))
 }
 
+// The hourly purge builds the 15m bucket of a window 2 minutes after its end. It
+// must keep that bucket whole later, while the 1m buckets of the window go one
+// by one at the age of 30 days.
+func casePurgeBuildsWholeWindows(t *testing.T, st fullStore) {
+	seedMonitor(t, st, "m1")
+	seedMonitor(t, st, "m2")
+	for i := range 15 {
+		must(t, st.MergeRollup(ctx, bucket1m("m1", base.Add(time.Duration(i)*time.Minute), 1_000_000)))
+	}
+	must(t, st.MergeRollup(ctx, bucket1m("m2", base, 1_000_000)))
+	for _, c := range []struct {
+		after time.Duration
+		want  int64
+	}{
+		{17*time.Minute - time.Second, 0}, // a late result can still come
+		{17 * time.Minute, 15},
+		{domain.Bucket1mRetain, 15},
+		{domain.Bucket1mRetain + 7*time.Minute, 15},
+		{domain.Bucket1mRetain + 14*time.Minute, 15},
+		{domain.Bucket1mRetain + time.Hour, 15},
+	} {
+		must(t, st.PurgeRetention(ctx, base.Add(c.after)))
+		for id, want := range map[domain.MonitorID]int64{"m1": c.want, "m2": min(c.want, 1)} {
+			list, err := st.ListBuckets(ctx, id, domain.Bucket15m, base.Add(-time.Hour), base.Add(2*time.Hour))
+			must(t, err)
+			var got int64
+			for _, b := range list {
+				got += b.SampleCount
+			}
+			if got != want || len(list) > 1 {
+				t.Errorf("%s, %s after the start of the window: %d samples in %d buckets, want %d", id, c.after, got, len(list), want)
+			}
+		}
+	}
+}
+
 // A replayed observation must not count twice in the rollups.
-func caseApplyObservationRollupOnce(t *testing.T, st fullStore) {
+func caseApplyObservationOnce(t *testing.T, st fullStore) {
 	seedMonitor(t, st, "m1")
 	o := obsAt("o1", "m1", base.Add(10*time.Second))
 	o.RTTsNs = []int64{2_000_000}
-	s, e := rollup.Align1m(o.FinishedAt)
-	b := rollup.FromObservation("m1", s, e, o)
 	for i, want := range []bool{true, false} {
-		got, err := st.ApplyObservationRollup(ctx, o, b)
+		got, err := st.ApplyObservation(ctx, o)
 		must(t, err)
 		if got != want {
 			t.Errorf("call %d: inserted = %v, want %v", i, got, want)
 		}
 	}
-	// An observation stored by plain ApplyObservation is not new either.
-	o2 := obsAt("o2", "m1", base.Add(20*time.Second))
-	must(t, st.ApplyObservation(ctx, o2))
-	if got, err := st.ApplyObservationRollup(ctx, o2, rollup.FromObservation("m1", s, e, o2)); err != nil || got {
-		t.Errorf("o2: inserted = %v, err = %v; want false", got, err)
-	}
+	s, e := rollup.Align1m(o.FinishedAt)
 	list, err := st.ListBuckets(ctx, "m1", domain.Bucket1m, s, e)
 	must(t, err)
 	if len(list) != 1 || list[0].SampleCount != 1 || list[0].OK != 1 {
@@ -689,15 +726,12 @@ func caseApplyObservationRollupOnce(t *testing.T, st fullStore) {
 	}
 	obs, err := st.ListObservations(ctx, "m1", 10)
 	must(t, err)
-	if len(obs) != 2 {
+	if len(obs) != 1 {
 		t.Errorf("observations = %v", obsIDs(obs))
 	}
-	// When the 15m window is already compacted, the new observation lands there too.
+	// When the 15m window is already compacted, a new observation lands there too.
 	must(t, st.Compact15m(ctx, "m1", s))
-	o3 := obsAt("o3", "m1", base.Add(30*time.Second))
-	if got, err := st.ApplyObservationRollup(ctx, o3, rollup.FromObservation("m1", s, e, o3)); err != nil || !got {
-		t.Fatalf("o3: inserted = %v, err = %v", got, err)
-	}
+	apply(t, st, obsAt("o2", "m1", base.Add(30*time.Second)))
 	s15, e15 := rollup.Align15m(s)
 	w, err := st.ListBuckets(ctx, "m1", domain.Bucket15m, s15, e15)
 	must(t, err)
@@ -762,16 +796,7 @@ func caseIncidents(t *testing.T, st fullStore) {
 	if inc.ID != "i2" || inc.State != domain.StateDown || inc.DedupKey != "k-i2" || inc.Message != "down" || inc.ResolvedAt != nil {
 		t.Errorf("open incident = %+v", inc)
 	}
-	all, err := st.ListOpenIncidents(ctx)
-	must(t, err)
-	var ids []string
-	for _, i := range all {
-		ids = append(ids, i.ID)
-	}
-	if !reflect.DeepEqual(ids, []string{"i1", "i3", "i2"}) {
-		t.Fatalf("open incidents = %v, want oldest first", ids)
-	}
-	sameTime(t, "opened_at", all[0].OpenedAt, base)
+	sameTime(t, "opened_at", inc.OpenedAt, base.Add(time.Second))
 	resolved := base.Add(time.Minute)
 	must(t, st.ResolveIncident(ctx, "i2", resolved))
 	must(t, st.ResolveIncident(ctx, "i2", resolved.Add(time.Hour))) // no change once resolved

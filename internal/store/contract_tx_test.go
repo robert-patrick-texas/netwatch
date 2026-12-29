@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -15,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"netwatch/internal/domain"
-	"netwatch/internal/rollup"
 	"netwatch/internal/store"
 )
 
@@ -23,6 +23,66 @@ func TestTransactionContract(t *testing.T) {
 	for _, b := range backends(t) {
 		t.Run(b.name+"/all_or_nothing", func(t *testing.T) { caseAllOrNothing(t, b.open(t)) })
 		t.Run(b.name+"/notices", func(t *testing.T) { caseNotices(t, b.open(t)) })
+		t.Run(b.name+"/wait_ends_with_the_context", func(t *testing.T) { caseWaitEnds(t, b.open(t)) })
+		t.Run(b.name+"/no_statement_runs_for_ever", func(t *testing.T) { caseStatementEnds(t, b.open(t)) })
+	}
+}
+
+// caseWaitEnds holds a transaction open, as one does that meets a database that
+// hangs. A result has a deadline, and must not wait for longer.
+func caseWaitEnds(t *testing.T, st fullStore) {
+	seedMonitor(t, st, "m1")
+	open, release, done := make(chan struct{}), make(chan struct{}), make(chan error)
+	go func() {
+		done <- st.InTx(ctx, func(store.Store) error { close(open); <-release; return nil })
+	}()
+	<-open
+	stored := make(chan error, 1)
+	go func() {
+		short, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+		defer cancel()
+		_, err := st.ApplyObservation(short, obsAt("o1", "m1", base))
+		stored <- err
+	}()
+	select {
+	case err := <-stored:
+		if !errors.Is(err, context.DeadlineExceeded) || !store.Unavailable(err) {
+			t.Errorf("err = %v, want a deadline, which counts as a fault of the database", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("the write waits for the other one with no end")
+	}
+	close(release)
+	must(t, <-done)
+	apply(t, st, obsAt("o1", "m1", base)) // the lock is free again
+}
+
+// caseStatementEnds runs statements that never end. The caller sets no deadline,
+// or one that is far away.
+func caseStatementEnds(t *testing.T, st fullStore) {
+	store.SetLimit(t, 50*time.Millisecond)
+	const endless = `WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT 1 FROM r) SELECT count(*) FROM r`
+	far, cancel := context.WithTimeout(ctx, time.Hour)
+	defer cancel()
+	for name, run := range map[string]func() error{
+		"read":        func() error { _, err := st.Count(ctx, endless); return err },
+		"write":       func() error { return st.Exec(ctx, `UPDATE groups SET name=(`+endless+`)`) },
+		"transaction": func() error { return st.ExecTx(far, `UPDATE groups SET name=(`+endless+`)`) },
+	} {
+		must(t, st.UpsertGroup(ctx, domain.Group{ID: "g1", Name: "root"}))
+		ended := make(chan error, 1)
+		go func() { ended <- run() }()
+		select {
+		case err := <-ended:
+			if err == nil || !store.Unavailable(err) {
+				t.Errorf("%s: err = %v, want a fault of the database", name, err)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatalf("%s: still runs", name)
+		}
+	}
+	if _, err := st.ListGroups(ctx); err != nil {
+		t.Errorf("after that: %v", err)
 	}
 }
 
@@ -32,8 +92,7 @@ func caseAllOrNothing(t *testing.T, st fullStore) {
 	o := obsAt("o1", "m1", base)
 	record := func(end error) error {
 		return st.InTx(ctx, func(tx store.Store) error {
-			s, e := rollup.Align1m(base)
-			isNew, err := tx.ApplyObservationRollup(ctx, o, rollup.FromObservation("m1", s, e, o))
+			isNew, err := tx.ApplyObservation(ctx, o)
 			if err != nil || !isNew {
 				return fmt.Errorf("new=%v: %w", isNew, err)
 			}
@@ -89,7 +148,7 @@ func caseNotices(t *testing.T, st fullStore) {
 }
 
 func TestUnavailable(t *testing.T) {
-	_, refused := store.OpenPostgres("host=127.0.0.1 port=1 user=x dbname=x connect_timeout=2")
+	_, refused := store.OpenPostgres(ctx, "host=127.0.0.1 port=1 user=x dbname=x connect_timeout=2")
 	cases := []struct {
 		name string
 		err  error
@@ -130,7 +189,8 @@ func TestUnavailableOnRealSQLite(t *testing.T) {
 		n++
 		o := obsAt(fmt.Sprint("o", n), "m1", base.Add(time.Duration(n)*time.Second))
 		o.Message = msg
-		return st.ApplyObservation(ctx, o)
+		_, err := st.ApplyObservation(ctx, o)
+		return err
 	}
 	must(t, write(""))
 	check := func(name string, err error, want bool) {
@@ -167,16 +227,68 @@ func TestUnavailableOnRealPostgres(t *testing.T) {
 			t.Errorf("%s: Unavailable(%v) = %v, want %v", name, err, !want, want)
 		}
 	}
-	o := obsAt("o1", "m1", base)
-	o.Message = "a\x00b"
-	check("a text that PostgreSQL cannot hold", st.ApplyObservation(ctx, o), false)
-	o.Message = ""
+	write := func(msg string) error {
+		o := obsAt("o1", "m1", base)
+		o.Message = msg
+		_, err := st.ApplyObservation(ctx, o)
+		return err
+	}
+	check("a text that PostgreSQL cannot hold", write("a\x00b"), false)
 	// One statement at a time runs here, so the pool keeps using one connection.
 	must(t, st.Exec(ctx, `SET default_transaction_read_only=on`))
-	check("read-only", st.ApplyObservation(ctx, o), true)
+	check("read-only", write(""), true)
 	must(t, st.Exec(ctx, `SET default_transaction_read_only=off`))
 	must(t, st.Exec(ctx, `SET statement_timeout='1ms'`))
 	check("too slow", st.Exec(ctx, `SELECT pg_sleep(1)`), true)
 	must(t, st.Exec(ctx, `SET statement_timeout=0`))
-	must(t, st.ApplyObservation(ctx, o))
+	must(t, write(""))
+}
+
+// TestPostgresOpen checks what each connection asks of the server, and that a
+// start can be stopped while the locks of another session hold it up.
+func TestPostgresOpen(t *testing.T) {
+	dsn := os.Getenv("NETWATCH_TEST_PG_DSN")
+	if dsn == "" {
+		t.Skip("NETWATCH_TEST_PG_DSN not set")
+	}
+	dsn = pgTestDatabase(t, dsn)
+	st, err := store.OpenPostgres(ctx, dsn)
+	must(t, err)
+	defer st.Close()
+	if n := st.DB().Stats().MaxOpenConnections; n < 1 || n > 20 {
+		t.Errorf("up to %d connections (0 is no limit): the server has other users", n)
+	}
+	for name, want := range map[string]string{"idle_in_transaction_session_timeout": "1min", "lock_timeout": "90s"} {
+		var got string
+		must(t, st.DB().QueryRow(`SHOW `+name).Scan(&got))
+		if got != want {
+			t.Errorf("%s = %s, want %s", name, got, want)
+		}
+	}
+
+	tx, err := st.DB().Begin()
+	must(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.Exec(`LOCK TABLE observations IN ACCESS EXCLUSIVE MODE`)
+	must(t, err)
+	start, stop := context.WithCancel(ctx)
+	opened := make(chan error, 1)
+	go func() { _, err := store.OpenPostgres(start, dsn); opened <- err }()
+	for n := 0; n == 0; time.Sleep(5 * time.Millisecond) { // until the start waits for the lock
+		must(t, tx.QueryRow(`SELECT count(*) FROM pg_locks WHERE relation='observations'::regclass AND NOT granted`).Scan(&n))
+		select {
+		case err := <-opened:
+			t.Fatalf("the start does not wait: %v", err)
+		default:
+		}
+	}
+	stop()
+	select {
+	case err := <-opened:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v, want canceled", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("the start does not stop")
+	}
 }

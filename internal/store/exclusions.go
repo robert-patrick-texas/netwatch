@@ -15,7 +15,7 @@ func (s *sqlStore) SetPaused(ctx context.Context, id domain.MonitorID, paused bo
 	if paused {
 		end = nil
 	}
-	return s.tx(ctx, func(c conn) error {
+	return s.tx(ctx, func(ctx context.Context, c conn) error {
 		if err := found(c.exec(ctx, `UPDATE monitors SET paused=?, updated_at=? WHERE id=?`, paused, now, id)); err != nil {
 			return fmt.Errorf("monitor %s: %w", id, err)
 		}
@@ -31,7 +31,7 @@ func (s *sqlStore) SetMaintenance(ctx context.Context, id domain.MonitorID, unti
 	if until != nil && until.After(now) {
 		end = until
 	}
-	return s.tx(ctx, func(c conn) error {
+	return s.tx(ctx, func(ctx context.Context, c conn) error {
 		if err := found(c.exec(ctx, `UPDATE monitors SET maintenance_until=?, updated_at=? WHERE id=?`, until, now, id)); err != nil {
 			return fmt.Errorf("monitor %s: %w", id, err)
 		}
