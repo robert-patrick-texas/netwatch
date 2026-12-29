@@ -408,4 +408,9 @@ func caseObservationsBetween(t *testing.T, st fullStore) {
 	if got := obsIDs(list); !reflect.DeepEqual(got, []string{"at-from", "B", "a", "half"}) {
 		t.Errorf("observations = %v, want [at-from B a half]", got)
 	}
+	list, err = st.ListObservationsBefore(ctx, "m1", base.Add(1500*time.Millisecond).In(zone), 3)
+	must(t, err)
+	if got := obsIDs(list); !reflect.DeepEqual(got, []string{"a", "B", "at-from"}) {
+		t.Errorf("observations before = %v, want [a B at-from]", got)
+	}
 }

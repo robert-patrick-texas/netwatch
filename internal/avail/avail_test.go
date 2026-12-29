@@ -10,24 +10,10 @@ import (
 	"netwatch/internal/domain"
 )
 
-func TestTierNeverRoundsUp(t *testing.T) {
-	// Just under 99.99% must not become 99.99%
-	r := 0.99989
-	if Tier(r) == "99.99%" {
-		t.Fatalf("rounded up: %s", Tier(r))
-	}
-	if Tier(1.0) != "100%" {
-		t.Fatalf("got %s", Tier(1.0))
-	}
-	if Tier(0.9999) != "99.99%" {
-		t.Fatalf("got %s", Tier(0.9999))
-	}
-}
-
-func TestWorkedTimeline(t *testing.T) {
+func TestComputeAddsSegments(t *testing.T) {
 	base := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
 	end := base.Add(10 * time.Minute)
-	// Explicit segments matching MEASUREMENT.md worked example (simplified).
+	// Explicit segments: a downtime, then maintenance, then a pause.
 	segs := []Segment{
 		{Start: base, End: base.Add(4 * time.Minute), State: domain.StateHealthy},
 		{Start: base.Add(4 * time.Minute), End: base.Add(6 * time.Minute), State: domain.StateDown},

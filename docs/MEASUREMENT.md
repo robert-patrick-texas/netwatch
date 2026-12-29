@@ -53,53 +53,77 @@ Each monitor has a type, a target and optional string parameters.
 | degraded | some loss in a spread window, or a probe warning (TLS certificate near expiry); a down monitor stays down |
 | down | consecutive failures ≥ failure threshold |
 | unknown | no observation yet; a new monitor stays unknown until its first OK or degraded result, or until it reaches the failure threshold |
-| stale | last observation older than `stale_after` (default 2× interval); set when status is read, not stored |
+| stale | last observation older than the stale limit, 2× the interval; set when status is read, not stored |
 
 Independent flags: **paused** (no schedule), **maintenance** (measure, silence notify), **collector_degraded**.
 
-Defaults: fail threshold 3, recover threshold 2, stale-after 2× interval.
+Defaults: fail threshold 3, recover threshold 2. The stale limit is always 2× the interval.
 
 **Incidents:** a monitor that goes down or degraded gets an incident, and each enabled channel a notice. The incident ends when the monitor is healthy again. The channels hear of the end when they heard of the start. No incident opens for a result from a pause or a maintenance window. When the monitor is still down or degraded after it, the next bad result opens the incident.
 
 ## Availability (time-weighted)
 
-For window `[W0, W1)`:
+A report on the window `[W0, W1)` walks the stored checks in time order. Each check moves the
+state by the rules above. The state lasts until the next check, but no longer than the stale limit.
 
-- Walk observations in time order; each state covers until next observation or stale cutoff.
-- **Eligible:** healthy, degraded, down (degraded counts as up for “observed uptime”, down as down).
-- **Excluded:** maintenance and paused time.
-- **Unknown:** before the first observation, and from the stale cutoff to the next observation (this covers a gap after a crash).
-- `availability = up_eligible / (up_eligible + down_eligible)` — never include unknown/excluded in denominator. With no eligible time (or an empty window), availability is null and the tier is `n/a`.
-- Also expose `observed_coverage`, `unknown_time`, `excluded_time`.
+- **Eligible:** healthy, degraded and down time. Degraded counts as up.
+- **Excluded:** each pause and each maintenance window, from its start to its end. Time that two of them cover counts once. A pause that still lasts, and a maintenance window with a later end, count up to now.
+- **Unknown:** time before the first check, time from the stale limit to the next check, and all time after now. The first failures of a new monitor are unknown too, until they reach the failure threshold.
+- **The start of the window:** the report also reads the checks before `W0`: the last 100, and more until they settle the state at `W0`. When the stored checks do not go back far enough for that, the report starts from the first one, as for a new monitor.
+- **Collector errors** do not count: the report reads the checks as if these were missing.
+- **After a resume:** the state from before the pause still counts up to its stale limit. After that, time is unknown until the next check.
+- `availability = up / (up + down)`. Unknown and excluded time are in neither. With no eligible time, or an empty window, availability is null and the tier is `n/a`.
+- The report also gives `unknown_ns`, `excluded_ns` and `observed_coverage`, which is `(up + down + excluded) / window`. Read the coverage first: 100% availability at 20% coverage says little.
 - SLA tiers 99.5 / 99.9 / 99.99 / 99.999 / 100%: compared in whole nanoseconds, so rounding can never lift a result into a better tier.
-- Sampled uptime resolution ≈ interval; document ±1 interval edge error.
-- **Known gap:** the service keeps no history of maintenance or pause windows. It excludes only the latest maintenance window (from the monitor's last update to `maintenance_until`), and the whole report window while the monitor is paused. Past pauses count as observed or unknown time.
+- **The edges of a downtime are late.** It starts at the check that reaches the failure threshold, and ends at the one that reaches the recovery threshold. The failures before the start count as up. With the default thresholds the start is 2 to 3 intervals late, and the end 1 to 2.
+
+**A report reaches back 7 days.** The state needs the raw checks, and netwatch keeps those for
+8 days. A longer window is allowed: the time without checks is unknown, and the coverage shows
+it. A 30-day report has a coverage of 27% at most, unless a pause or maintenance covers older
+time. The latency buckets go back further, but they hold no order of the checks, so they cannot
+give the state.
+
+**A report reads old checks with the settings of now.** netwatch keeps no history of the
+interval or the thresholds. A change of the monitor or of its group therefore changes the
+report on the time before it:
+
+- **A shorter interval** lowers the stale limit. The old checks are then too far apart, and the time between them turns unknown. After a change from 5m to 1m, 3 of each 5 old minutes are unknown.
+- **A longer interval** raises the stale limit. An old gap in the checks can then count as the state before it.
+- **Other thresholds** move the start and the end of an old downtime, or make or remove one. Incidents that are already stored do not change.
+
+**Cost:** time and memory grow in step with the number of checks. A 7-day report of a monitor
+with a 10 s interval reads 60,480 checks. It takes about 0.25 s, and holds about 25 MB while
+it runs.
 
 ## Worked timeline example
 
-Window 10:00–10:10 (UTC), interval 1m, fail=3, recover=2, stale_after 2m.
+Window 10:00–10:15 (UTC), asked for at 10:14. Interval 1m, fail=3, recover=2, stale limit 2m.
 
-| Time | Event | State after | Notes |
+| Time | Event | State after | Counts as |
 |---|---|---|---|
-| 10:00 | OK | healthy | |
-| 10:01 | OK | healthy | |
-| 10:02 | fail | healthy (1/3) | |
-| 10:03 | fail | healthy (2/3) | |
-| 10:04 | fail | **down** | downtime starts 10:04 |
-| 10:05 | OK | down (1/2 recover) | |
-| 10:06 | OK | **healthy** | downtime ends 10:06 |
-| 10:06–10:08 | maintenance | measuring, excluded | an OK at 10:07 |
-| 10:08 | pause | no new samples | |
-| 10:09 | (gap) | excluded while paused | **Paused time is excluded** |
-| 10:09:30 | resume + OK | healthy | |
+| 9:58 | OK | healthy | before the window |
+| 9:59 | fail | healthy (1/3) | before the window |
+| 10:00 | fail | healthy (2/3) | up |
+| 10:01 | fail | **down** | down |
+| 10:02 | OK | down (1/2 recover) | down |
+| 10:03 | OK | **healthy** | up |
+| 10:04 | OK | healthy | up |
+| 10:05 | OK; maintenance starts, planned to 10:08 | healthy | excluded |
+| 10:06 | OK, the last check before the pause | healthy | excluded |
+| 10:06:30 | pause | no checks | excluded; until 10:08 it overlaps the maintenance and counts once |
+| 10:09:30 | resume | stale since 10:08 | unknown |
+| 10:10 | OK | healthy | up |
+| 10:11 | OK, then the daemon stops | healthy | up |
+| 10:13 | stale limit of the last check | stale | unknown |
+| 10:14 | now | | unknown, to the end of the window |
 
-Result: up 4m30s (10:00–10:04 and 10:09:30–10:10), down 2m, excluded 3m30s, unknown 0. Availability = 4.5 / 6.5 = 69.2% (tier <99.5%); coverage 100%. The test `TestDocWorkedTimeline` in `internal/avail` checks these numbers.
+Result: up 6m (10:00–10:01, 10:03–10:05, 10:10–10:13), down 2m (10:01–10:03), excluded 4m30s (10:05–10:09:30), unknown 2m30s (10:09:30–10:10, 10:13–10:15). Availability = 6 / 8 = 75% (tier <99.5%); coverage = 12.5 / 15 = 83.3%. The first case of `TestTimelines` in `internal/avail` checks these numbers.
 
 Loss example (spread 5): sent=5, ok=3, timeouts=2 → loss=40%, RTTs for 3 successes only; the outcome is **degraded** because loss is in (0,100%).
 
 ## History / rollups
 
-- Raw observations are kept **7 days**. **1-minute** buckets are kept **30 days**, and **15-minute** buckets **400 days**. Bucket windows are UTC.
+- Raw observations are kept **8 days**, so that a 7-day availability report also finds the checks just before its window. **1-minute** buckets are kept **30 days**, and **15-minute** buckets **400 days**. Bucket windows are UTC.
 - The store keeps each pause and each maintenance window with its start and end, for **400 days** after it ends. 0.1.0 kept only the current one: an upgrade takes the time of the monitor's last change as its start.
 - A bucket keeps sent, OK and lost counts, the RTT sum, min and max, the sample count, and a log2 histogram of 64 slots.
 - Mean = RTT sum / OK; loss = lost / sent. A zero divisor gives 0. P50, P90 and P95 come from the histogram, from successful replies only. Each is the midpoint of its slot, so it is within a factor of 2 of the true value.

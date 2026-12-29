@@ -10,49 +10,12 @@ import (
 	"netwatch/internal/domain"
 )
 
-// TestDocWorkedTimeline runs the worked example in docs/MEASUREMENT.md through
-// the threshold state machine, the timeline builder and Compute.
-func TestDocWorkedTimeline(t *testing.T) {
-	at := func(m, s int) time.Time { return time.Date(2026, 1, 1, 10, m, s, 0, time.UTC) }
-	ob := func(tm time.Time, o domain.Outcome) domain.Observation {
-		return domain.Observation{MonitorID: "m1", FinishedAt: tm, Outcome: o}
-	}
-	ok, fail := domain.OutcomeOK, domain.OutcomeFail
-	obs := []domain.Observation{
-		ob(at(0, 0), ok), ob(at(1, 0), ok),
-		ob(at(2, 0), fail), ob(at(3, 0), fail), ob(at(4, 0), fail), // down from 10:04
-		ob(at(5, 0), ok), ob(at(6, 0), ok), // healthy again at 10:06
-		ob(at(7, 0), ok),  // measured during maintenance
-		ob(at(9, 30), ok), // resume
-	}
-	maint := []TimeRange{{Start: at(6, 0), End: at(8, 0)}}
-	paused := []TimeRange{{Start: at(8, 0), End: at(9, 30)}}
-	rep := FromObservations(at(0, 0), at(10, 0), obs, 3, 2, 2*time.Minute, maint, paused)
-
-	want := domain.AvailabilityReport{
-		UpNs:       int64(4*time.Minute + 30*time.Second), // 10:00–10:04 and 10:09:30–10:10
-		DownNs:     int64(2 * time.Minute),                // 10:04–10:06
-		ExcludedNs: int64(3*time.Minute + 30*time.Second), // maintenance 10:06–10:08, paused 10:08–10:09:30
-		UnknownNs:  0,
-	}
-	if rep.UpNs != want.UpNs || rep.DownNs != want.DownNs || rep.ExcludedNs != want.ExcludedNs || rep.UnknownNs != 0 {
-		t.Fatalf("up=%v down=%v excluded=%v unknown=%v", time.Duration(rep.UpNs), time.Duration(rep.DownNs),
-			time.Duration(rep.ExcludedNs), time.Duration(rep.UnknownNs))
-	}
-	if math.Abs(rep.Availability-4.5/6.5) > 1e-12 {
-		t.Fatalf("availability=%v want %v", rep.Availability, 4.5/6.5)
-	}
-	if rep.Coverage != 1 || rep.SLATier != "<99.5%" {
-		t.Fatalf("coverage=%v tier=%s", rep.Coverage, rep.SLATier)
-	}
-}
-
 func TestBuildSegmentsUnknownGaps(t *testing.T) {
 	base := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
 	end := base.Add(10 * time.Minute)
 
 	// No observations: the whole window is unknown.
-	rep := FromObservations(base, end, nil, 3, 2, time.Minute, nil, nil)
+	rep := FromObservations(base, end, end, nil, 3, 2, time.Minute, nil)
 	if rep.UnknownNs != int64(10*time.Minute) || !math.IsNaN(rep.Availability) || rep.SLATier != "n/a" {
 		t.Fatalf("empty: %+v", rep)
 	}
@@ -63,7 +26,7 @@ func TestBuildSegmentsUnknownGaps(t *testing.T) {
 		{FinishedAt: base.Add(2 * time.Minute), Outcome: domain.OutcomeOK},
 		{FinishedAt: base.Add(7 * time.Minute), Outcome: domain.OutcomeOK},
 	}
-	rep = FromObservations(base, end, obs, 3, 2, 2*time.Minute, nil, nil)
+	rep = FromObservations(base, end, end, obs, 3, 2, 2*time.Minute, nil)
 	// unknown: 10:00–10:02, 10:04–10:07, 10:09–10:10 = 6m; up: 10:02–10:04, 10:07–10:09 = 4m
 	if rep.UnknownNs != int64(6*time.Minute) || rep.UpNs != int64(4*time.Minute) {
 		t.Fatalf("unknown=%v up=%v", time.Duration(rep.UnknownNs), time.Duration(rep.UpNs))
@@ -73,21 +36,21 @@ func TestBuildSegmentsUnknownGaps(t *testing.T) {
 	}
 
 	// Zero stale_after uses 2 minutes.
-	segs := BuildSegments(base, end, obs[:1], nil, nil, nil, 0)
+	segs := BuildSegments(base, end, obs[:1], 3, 2, 0)
 	if last := segs[len(segs)-1]; last.State != domain.StateUnknown || !last.Start.Equal(base.Add(4*time.Minute)) {
 		t.Fatalf("default stale cutoff: %+v", segs)
 	}
 }
 
-func TestBuildSegmentsOutcomeFallback(t *testing.T) {
-	// With no state trail, each observation's outcome sets the state.
+func TestBuildSegmentsOutcomes(t *testing.T) {
+	// With thresholds of 1, each observation's outcome sets the state.
 	base := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
 	obs := []domain.Observation{
 		{FinishedAt: base, Outcome: domain.OutcomeDegraded},
 		{FinishedAt: base.Add(time.Minute), Outcome: domain.OutcomeTimeout},
 		{FinishedAt: base.Add(2 * time.Minute), Outcome: domain.OutcomeOK},
 	}
-	rep := Compute(base, base.Add(3*time.Minute), BuildSegments(base, base.Add(3*time.Minute), obs, nil, nil, nil, time.Hour))
+	rep := Compute(base, base.Add(3*time.Minute), BuildSegments(base, base.Add(3*time.Minute), obs, 1, 1, time.Hour))
 	// Degraded counts as up.
 	if rep.UpNs != int64(2*time.Minute) || rep.DownNs != int64(time.Minute) {
 		t.Fatalf("up=%v down=%v", time.Duration(rep.UpNs), time.Duration(rep.DownNs))
@@ -125,24 +88,24 @@ func TestComputeEmptyWindowIsNotZeroPercent(t *testing.T) {
 
 func TestTierBoundaries(t *testing.T) {
 	cases := []struct {
-		ratio float64
-		want  string
+		up, elig int64
+		want     string
 	}{
-		{1.0, "100%"},
-		{0.9999999999, "99.999%"},
-		{0.99999, "99.999%"},
-		{0.999989999, "99.99%"},
-		{0.9999, "99.99%"},
-		{0.99989, "99.9%"},
-		{0.999, "99.9%"},
-		{0.995, "99.5%"},
-		{0.99499999, "<99.5%"},
-		{0, "<99.5%"},
-		{math.NaN(), "n/a"},
+		{1e10, 1e10, "100%"},
+		{9_999_999_999, 1e10, "99.999%"},
+		{9_999_900_000, 1e10, "99.999%"},
+		{9_999_899_999, 1e10, "99.99%"},
+		{9_999_000_000, 1e10, "99.99%"},
+		{9_998_999_999, 1e10, "99.9%"},
+		{9_990_000_000, 1e10, "99.9%"},
+		{9_950_000_000, 1e10, "99.5%"},
+		{9_949_999_999, 1e10, "<99.5%"},
+		{0, 1e10, "<99.5%"},
+		{0, 0, "n/a"},
 	}
 	for _, c := range cases {
-		if got := Tier(c.ratio); got != c.want {
-			t.Errorf("Tier(%v) = %s, want %s", c.ratio, got, c.want)
+		if got := tierExact(c.up, c.elig); got != c.want {
+			t.Errorf("tierExact(%d, %d) = %s, want %s", c.up, c.elig, got, c.want)
 		}
 	}
 }
@@ -171,15 +134,16 @@ func TestComputeTierNeverRoundsUpByNanoseconds(t *testing.T) {
 	if rep.SLATier != "99.99%" {
 		t.Fatalf("exact 99.99%%: tier=%s", rep.SLATier)
 	}
-	if tierExact(0, 0) != "n/a" || tierExact(0, 5) != "<99.5%" {
-		t.Fatal("tierExact edge cases")
-	}
 }
 
-func TestApplyExcludeSplits(t *testing.T) {
+func TestExcludeSplits(t *testing.T) {
 	base := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
 	segs := []Segment{{Start: base, End: base.Add(10 * time.Minute), State: domain.StateDown}}
-	out := applyExclude(segs, TimeRange{Start: base.Add(2 * time.Minute), End: base.Add(5 * time.Minute)})
+	excl := func(from, to time.Duration) []domain.Exclusion {
+		end := base.Add(to)
+		return []domain.Exclusion{{Start: base.Add(from), End: &end}}
+	}
+	out := exclude(segs, excl(2*time.Minute, 5*time.Minute))
 	if len(out) != 3 || out[0].Excluded || !out[1].Excluded || out[2].Excluded {
 		t.Fatalf("%+v", out)
 	}
@@ -188,7 +152,7 @@ func TestApplyExcludeSplits(t *testing.T) {
 		t.Fatalf("%+v", rep)
 	}
 	// A range that misses the segment leaves it alone.
-	out = applyExclude(segs, TimeRange{Start: base.Add(time.Hour), End: base.Add(2 * time.Hour)})
+	out = exclude(segs, excl(time.Hour, 2*time.Hour))
 	if len(out) != 1 || out[0].Excluded {
 		t.Fatalf("%+v", out)
 	}

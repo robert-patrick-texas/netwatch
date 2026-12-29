@@ -55,6 +55,7 @@ type Store interface {
 	ApplyObservationRollup(ctx context.Context, obs domain.Observation, b domain.LatencyBucket) (bool, error)
 	ListObservations(ctx context.Context, id domain.MonitorID, limit int) ([]domain.Observation, error)
 	ListObservationsBetween(ctx context.Context, id domain.MonitorID, from, to time.Time) ([]domain.Observation, error)
+	ListObservationsBefore(ctx context.Context, id domain.MonitorID, t time.Time, limit int) ([]domain.Observation, error)
 	PutAlertState(ctx context.Context, s domain.AlertState) error
 	GetAlertState(ctx context.Context, id domain.MonitorID) (domain.AlertState, error)
 

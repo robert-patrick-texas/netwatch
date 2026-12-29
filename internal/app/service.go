@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"netwatch/internal/avail"
@@ -205,30 +206,35 @@ func (s *Service) ListStatus(ctx context.Context) ([]StatusRow, error) {
 	return rows, nil
 }
 
+// checksBefore is how many checks Availability first reads before a report's
+// window, to find the state at its start.
+const checksBefore = 100
+
 // Availability computes a time-weighted SLA report for a monitor over [from, to).
 func (s *Service) Availability(ctx context.Context, id domain.MonitorID, from, to time.Time) (domain.AvailabilityReport, error) {
 	m, err := s.Store.GetMonitor(ctx, id)
 	if err != nil {
 		return domain.AvailabilityReport{}, err
 	}
-	obs, err := s.Store.ListObservations(ctx, id, 10_000)
+	// A collector error says nothing about the target.
+	collectorSelf := func(o domain.Observation) bool { return o.CollectorSelf }
+	var obs []domain.Observation
+	for n := checksBefore; ; n *= 10 {
+		if obs, err = s.Store.ListObservationsBefore(ctx, id, from, n); err != nil {
+			return domain.AvailabilityReport{}, err
+		}
+		all := len(obs) < n
+		obs = slices.DeleteFunc(obs, collectorSelf)
+		slices.Reverse(obs)
+		if all || avail.SettlesState(obs, m.FailThreshold, m.RecoverThreshold) {
+			break
+		}
+	}
+	during, err := s.Store.ListObservationsBetween(ctx, id, from, to)
 	if err != nil {
 		return domain.AvailabilityReport{}, err
 	}
-	// ListObservations is newest-first; reverse for chronological walk.
-	for i, j := 0, len(obs)-1; i < j; i, j = i+1, j-1 {
-		obs[i], obs[j] = obs[j], obs[i]
-	}
-	var filtered []domain.Observation
-	for _, o := range obs {
-		if o.FinishedAt.Before(from) || !o.FinishedAt.Before(to) {
-			continue
-		}
-		if o.CollectorSelf {
-			continue
-		}
-		filtered = append(filtered, o)
-	}
+	obs = append(obs, slices.DeleteFunc(during, collectorSelf)...)
 	groups, err := s.Store.ListGroups(ctx)
 	if err != nil {
 		return domain.AvailabilityReport{}, err
@@ -236,29 +242,11 @@ func (s *Service) Availability(ctx context.Context, id domain.MonitorID, from, t
 	tree, _ := policy.TolerantTree(groups)
 	ev := tree.ResolveInterval(m)
 	staleAfter := ev.Interval * time.Duration(domain.DefaultStaleMult)
-	var maint, paused []avail.TimeRange
-	if m.MaintenanceUntil != nil {
-		// Approximate: treat current maint window as ending at MaintenanceUntil
-		// starting at from if still active (full history of maint intervals is M3).
-		start := from
-		if m.UpdatedAt.After(from) {
-			start = m.UpdatedAt
-		}
-		if m.MaintenanceUntil.After(from) {
-			end := *m.MaintenanceUntil
-			if end.After(to) {
-				end = to
-			}
-			if end.After(start) {
-				maint = append(maint, avail.TimeRange{Start: start, End: end})
-			}
-		}
+	excl, err := s.Store.ListExclusions(ctx, id, from, to)
+	if err != nil {
+		return domain.AvailabilityReport{}, err
 	}
-	if m.Paused {
-		paused = append(paused, avail.TimeRange{Start: from, End: to})
-	}
-	failTh, recoverTh := m.FailThreshold, m.RecoverThreshold
-	return avail.FromObservations(from, to, filtered, failTh, recoverTh, staleAfter, maint, paused), nil
+	return avail.FromObservations(from, to, s.now(), obs, m.FailThreshold, m.RecoverThreshold, staleAfter, excl), nil
 }
 
 // Buckets returns latency rollups with percentiles for a monitor.

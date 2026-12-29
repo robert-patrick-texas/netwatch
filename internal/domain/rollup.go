@@ -16,7 +16,9 @@ const (
 
 // Retention defaults.
 const (
-	RawRetention     = 7 * 24 * time.Hour // raw observations kept 7d (product view uses rollups beyond)
+	// RawRetention is a day more than a week, so that a 7-day availability
+	// report still finds the checks just before its window.
+	RawRetention     = 8 * 24 * time.Hour
 	Bucket1mRetain   = 30 * 24 * time.Hour
 	Bucket15mRetain  = 400 * 24 * time.Hour
 	DefaultStaleMult = 2 // stale_after = interval * this

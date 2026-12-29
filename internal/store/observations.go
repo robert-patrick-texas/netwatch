@@ -83,6 +83,12 @@ func (s *sqlStore) ListObservationsBetween(ctx context.Context, id domain.Monito
 		`WHERE monitor_id=? AND finished_at>=? AND finished_at<? ORDER BY finished_at, id COLLATE "C"`, id, from, to)
 }
 
+// ListObservationsBefore returns the last observations that finished before t, newest first.
+func (s *sqlStore) ListObservationsBefore(ctx context.Context, id domain.MonitorID, t time.Time, limit int) ([]domain.Observation, error) {
+	return list(ctx, s.c, scanObservation, selectObs+
+		`WHERE monitor_id=? AND finished_at<? ORDER BY finished_at DESC, id COLLATE "C" DESC LIMIT ?`, id, t, orDefault(limit))
+}
+
 // GetAlertState returns the stored state, or StateUnknown when there is none.
 func (s *sqlStore) GetAlertState(ctx context.Context, id domain.MonitorID) (domain.AlertState, error) {
 	var st domain.AlertState
