@@ -24,8 +24,9 @@ command line and the terminal UI. It is a project of its own (`docs/DECISIONS.md
 | [`CHANGELOG.md`](CHANGELOG.md) | Every release; `## Unreleased` holds what is not released yet |
 | `VERSION` | The version, in one place: the Makefile, the scripts and the Dockerfile read it |
 | `deploy/` | The systemd unit, the nfpm config, the package scripts, the Dockerfile, Compose |
-| `scripts/` | The smoke test, the benchmark, the package and release builds |
-| `examples/` | An import file |
+| `scripts/` | The smoke test, the browser test, the pictures, the benchmark, the package and release builds |
+| `docs/images/` | The pictures in the README |
+| `examples/` | Import files: one with example names, one with well-known public services |
 
 ## Commands
 
@@ -34,6 +35,8 @@ command line and the terminal UI. It is a project of its own (`docs/DECISIONS.md
 | What every change runs: gofmt, go vet, every test with the race detector | `make check` |
 | The store's tests on SQLite and a local PostgreSQL (a role with CREATEDB; `PG_DSN` to change) | `make test-pg` |
 | Run the daemon, then the CLI and API against it | `make smoke` |
+| The web UI in a real browser, behind the nginx example of `docs/TLS.md` (Docker) | `make test-web` |
+| The pictures in `docs/images/`, from a running netwatch that holds `examples/public-services.yaml` (Docker) | `make screenshots` |
 | The .deb and the install tarball in `dist/` (nfpm, or its container image with no network) | `make deb` |
 | Every release file in `dist/` with `SHA256SUMS`, from a clean tree | `make dist` |
 | Modules with a newer release; take them | `make outdated`; `make upgrade` |
@@ -43,7 +46,8 @@ command line and the terminal UI. It is a project of its own (`docs/DECISIONS.md
 
 - **Nothing real is committed:** no real host name, address, site, person or credential.
   Examples and tests use `example.com`, `example.net` and the documentation ranges
-  `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24` and `2001:db8::/32`.
+  `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24` and `2001:db8::/32`. One exception:
+  `examples/public-services.yaml`, and the pictures made from it, name well-known public services.
 - **Every change runs `make check`.** A change to the store also runs `make test-pg`. A change
   of behavior comes with a test that fails without it.
 - **Tests are fast and deterministic:** the fake clock in `internal/clock`, loopback listeners
