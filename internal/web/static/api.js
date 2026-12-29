@@ -28,16 +28,18 @@ export async function request(route, { id, query, body, bearer, signal } = {}) {
   if (secret) headers.Authorization = "Bearer " + secret;
   if (body) headers["Content-Type"] = "application/json";
   let res;
+  const silence = "No answer from netwatch.";
   try {
     res = await fetch(url, { method, headers, signal, cache: "no-store", body: body && JSON.stringify(body) });
   } catch (err) {
     if (signal?.aborted) throw err;
-    throw new ApiError(0, "No answer from netwatch.");
+    throw new ApiError(0, silence);
   }
   if (res.ok) return res;
   if (res.status === 401 && bearer === undefined) session.expired();
   const answer = await res.json().catch(() => ({}));
-  throw new ApiError(res.status, answer.error || "netwatch answered " + res.status + ".");
+  // A proxy answers 502 to 504 for a daemon that is gone.
+  throw new ApiError(res.status, answer.error || (res.status >= 502 && res.status <= 504 ? silence : "netwatch answered " + res.status + "."));
 }
 
 export async function call(route, options) {

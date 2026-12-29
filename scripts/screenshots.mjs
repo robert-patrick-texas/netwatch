@@ -87,7 +87,7 @@ async function overview(browser, name, options) {
 async function monitor(browser, id) {
   const page = await open(browser, "#/monitor/" + id, { viewport: { width: 1280, height: 970 } });
   await page.locator(".chart svg").waitFor();
-  await page.locator(".tile").nth(2).waitFor();
+  await page.locator(".tile").nth(1).waitFor();
   await page.getByRole("region", { name: "Recent checks" }).getByRole("row").nth(1).waitFor();
   await page.locator(".settings dt").first().waitFor();
   await take("monitor", page, { clip: await wholeRows(page) });

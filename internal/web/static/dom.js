@@ -44,6 +44,26 @@ export function arrange(parent, nodes) {
   }
 }
 
+// keepRows returns a function that shows a list as the rows of body. An item
+// that did not change keeps its row, and so a text selection in it. The rows are
+// new on a new day, because a time of today has no date.
+export function keepRows(body, make) {
+  let rows = new Map();
+  return (list) => {
+    const day = new Date().toDateString();
+    rows = new Map(list.map((item) => {
+      const key = day + JSON.stringify(item);
+      return [key, rows.get(key) || make(item)];
+    }));
+    arrange(body, [...rows.values()]);
+  };
+}
+
+// plainTable is a table that scrolls sideways when it has no room. numeric holds
+// the places of the columns with numbers.
+export const plainTable = (label, columns, numeric, body) => h("div", { class: "scroll", tabindex: "0", role: "region", "aria-label": label },
+  h("table", { class: "plain" }, h("thead", {}, h("tr", {}, columns.map((c, i) => h("th", { scope: "col", class: numeric.includes(i) ? "num" : "" }, c)))), body));
+
 // keepFocus runs change and puts the focus back when a move took it. When the
 // element is gone, such as the row of a deleted monitor, the content gets it.
 export function keepFocus(change) {
@@ -57,18 +77,18 @@ export function announce(text) {
   document.getElementById("announce").textContent = text;
 }
 
-// note shows the result of an action for a while. An error stays until the
-// next note or a click.
+// note shows the result of an action for a while. An "error", and a "busy" note
+// about work that still runs, stay until the next note or a click.
 let noteTimer;
-export function note(text, isError) {
+export function note(text, kind) {
   const el = document.getElementById("note");
   clearTimeout(noteTimer);
-  el.classList.toggle("error", Boolean(isError));
+  el.classList.toggle("error", kind === "error");
   el.replaceChildren(
     h("span", {}, text),
     h("button", { type: "button", "aria-label": "Close", onclick: () => el.replaceChildren() }, "×"),
   );
-  if (!isError) noteTimer = setTimeout(() => el.replaceChildren(), 6000);
+  if (!kind) noteTimer = setTimeout(() => el.replaceChildren(), 6000);
 }
 
 // Each state has its own shape, so it never depends on color alone.

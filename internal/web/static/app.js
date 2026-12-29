@@ -58,14 +58,16 @@ let timers = [];
 
 function onData({ at, rows, stale }) {
   if (at) model.skew = Date.parse(at) - Date.now();
-  sayChanges(rows || []);
-  model.rows = rows || [];
+  sayChanges(rows);
+  model.rows = rows;
   model.loaded = true;
+  const isBack = retryAt > 0 || trouble !== "";
   lastData = Date.now();
   retryAt = 0;
   trouble = "";
   stalled = Boolean(stale);
-  page.update();
+  if (isBack && page.reload) page.reload(); // its reads may have failed while the daemon was away
+  else page.update();
   showTitle();
   showState();
 }
@@ -112,8 +114,7 @@ function hideRejected() {
 
 function healthProblems() {
   const list = [];
-  if (health.spool_full) list.push("The spool is full. New results are lost until it has room again.");
-  else if (health.spool_gap) list.push("The spool was full, and some results are lost.");
+  if (health.spool_full) list.push("The spool is full. A new result is lost if the database does not take it at once.");
   else if (health.spool_degraded) list.push("The spool cannot write to its disk. New results may be lost.");
   if (health.spool_rejected && health.spool_rejected !== rejectedSeen()) list.push(rejectedText(health.spool_rejected));
   if (health.group_problems) list.push(plural(health.group_problems, "group") + " with a missing parent or a loop of parents. Some intervals may be wrong. The daemon's log has the names.");
@@ -129,6 +130,11 @@ function lostText() {
 
 const banners = document.getElementById("banners");
 const live = document.getElementById("live");
+// A phone has no room for the time.
+function sayLive(text, time = "") {
+  setText(live.children[0], text);
+  setText(live.children[1], time);
+}
 const lostBanner = h("div", { class: "banner lost" }, icon("stale"), h("span"),
   h("button", { type: "button", onclick: () => stream?.retry() }, "Try now"));
 const banner = (text) => h("div", { class: "banner" }, icon("degraded"), h("span", {}, text),
@@ -146,7 +152,8 @@ function showState() {
   if (showLost) setText(lostBanner.children[1], lostText());
   if (stream && showLost !== wasOld) announce(showLost ? "Connection lost. The data on this page is old." : "The data is live again.");
   live.className = "live" + (showLost ? " lost" : "");
-  setText(live, !stream ? "" : showLost ? "Not live" : lastData ? "Live · " + clockTime(now()) : "Connecting…");
+  if (stream && !showLost && lastData) sayLive("Live", " · " + clockTime(now()));
+  else sayLive(!stream ? "" : showLost ? "Not live" : "Connecting…");
   setText(document.getElementById("about"), stream && health.version
     ? ["netwatch " + health.version, health.probe_starts !== undefined && plural(health.probe_starts, "check") + " started", health.missed_work !== undefined && health.missed_work + " missed"].filter(Boolean).join(" · ")
     : "");
@@ -240,7 +247,7 @@ async function begin(delay = 1000) {
     start();
   } catch (err) {
     if (err.status === 401) return;
-    setText(live, "Connecting… " + err.message);
+    sayLive("Connecting… " + err.message);
     setTimeout(() => begin(Math.min(delay * 2, 30_000)), delay);
   }
 }
@@ -253,7 +260,7 @@ document.addEventListener("netwatch:changed", async () => {
     onData({ rows });
     stream.retry(); // the daemon answers, so a lost stream need not wait
   }
-  if (page?.reload) page.reload();
+  page?.reload?.();
 });
 // A laptop that wakes up should not wait for the next try.
 addEventListener("online", () => stream?.retry());

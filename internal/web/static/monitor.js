@@ -3,19 +3,17 @@
 import { actionsFor } from "./actions.js";
 import { call } from "./api.js";
 import { latencyChart, slots } from "./chart.js";
-import { h, icon, setText } from "./dom.js";
-import { dateTime, duration, isTime, latency, outcome, percent, recentTime } from "./format.js";
+import { h, icon, keepRows, plainTable, setText } from "./dom.js";
+import { DAY, HOUR, MINUTE, dateTime, duration, isTime, latency, meanLatency, outcome, percent, recentTime } from "./format.js";
 import { FAMILIES, TYPES } from "./forms.js";
 import { STATES, canWrite, groupPath, model, now, reason } from "./model.js";
 import { stateCell, strip } from "./overview.js";
 
-const MINUTE = 60_000;
-const HOUR = 60 * MINUTE;
-const DAY = 24 * HOUR;
 const SLOW_REFRESH = MINUTE; // for the figures that change little from check to check
 const LITTLE_DATA = 0.5; // below this part of the time, a figure says little
 
-const WINDOWS = [["24h", "24 hours"], ["168h", "7 days"], ["720h", "30 days"]];
+// The daemon keeps the checks for 8 days, so a longer report is never complete.
+const WINDOWS = [["24h", "24 hours"], ["168h", "7 days"]];
 
 // RANGES of the chart: its length, and the step of its points.
 const RANGES = {
@@ -61,21 +59,23 @@ const mark = (state, label) => h("span", { class: "state " + state }, icon(state
 const timeCell = (t) => h("time", { datetime: t, title: dateTime(t) }, recentTime(t));
 
 function checkRow(obs) {
-  const { label, state } = outcome(obs.outcome);
+  const { label, state } = outcome(obs);
   const lost = obs.sent > 1 && obs.ok < obs.sent ? `${obs.ok} of ${obs.sent} replies. ` : "";
   return h("tr", {},
     h("td", {}, timeCell(obs.finished_at)),
     h("td", {}, mark(state, label)),
-    h("td", { class: "num" }, latency(obs.rtts_ns?.[0])),
+    h("td", { class: "num" }, meanLatency(obs.rtts_ns)),
     h("td", { class: "wide" }, lost + (obs.message || "")),
     h("td", { class: "mono" }, obs.resolved_ip || ""));
 }
 
+const openFor = (since) => "Open, " + duration(now() - Date.parse(since));
+
 function incidentRow(inc) {
-  const start = Date.parse(inc.opened_at);
+  const { opened_at: start, resolved_at: end } = inc;
   return h("tr", {},
-    h("td", {}, timeCell(inc.opened_at)),
-    h("td", {}, inc.resolved_at ? duration(Date.parse(inc.resolved_at) - start) : h("strong", {}, "Open, " + duration(now() - start))),
+    h("td", {}, timeCell(start)),
+    h("td", {}, end ? duration(Date.parse(end) - Date.parse(start)) : h("strong", { "data-since": start }, openFor(start))),
     h("td", {}, mark(inc.state in STATES ? inc.state : "unknown", STATES[inc.state] || inc.state)),
     h("td", { class: "wide" }, inc.message || ""));
 }
@@ -99,21 +99,18 @@ function settingsList(config, row) {
     ["Probes per interval", String(config.spread_n || 1)],
     ["Down after", config.fail_threshold + " failures in a row"],
     ["Healthy after", config.recover_threshold + " successes in a row"],
-    ...Object.entries(config.params || {}).map(([key, value]) => [names[key] || key, value]),
-    ["Tags", (config.tags || []).join(", ") || "None"],
+    ...Object.entries(config.params).map(([key, value]) => [names[key] || key, value]),
+    ["Tags", config.tags.join(", ") || "None"],
   ];
-  return pairs.filter(Boolean).map(([key, value]) => [h("dt", {}, key), h("dd", {}, value)]);
+  return pairs.filter(Boolean);
 }
-
-const plainTable = (label, columns, body) => h("div", { class: "scroll", tabindex: "0", role: "region", "aria-label": label },
-  h("table", { class: "plain" }, h("thead", {}, h("tr", {}, columns.map((c) => h("th", { scope: "col", class: c === "Latency" ? "num" : "" }, c)))), body));
 
 const panel = (title, ...content) => h("section", { class: "panel" }, h("h2", {}, title), ...content);
 
 export function monitorPage() {
   let id = "";
   let row; // the live status row
-  let seen = ""; // the time of the last check on the page
+  let seen; // the time of the last check on the page
   let limit = 20;
   let range = "24 h";
   let slowAt = 0;
@@ -135,10 +132,14 @@ export function monitorPage() {
       loadChart();
     } }, name)));
   const checks = h("tbody");
+  const showChecks = keepRows(checks, checkRow);
   const more = h("button", { type: "button", onclick: () => { limit = Math.min(limit * 5, 1000); loadChecks(); } }, "Show more");
   const incidents = h("tbody");
+  const showIncidents = keepRows(incidents, incidentRow);
+  const incidentTable = plainTable("Incidents", ["Start", "Length", "State", "Message"], [], incidents);
   const noIncident = h("p", { class: "empty" }, "No incidents.");
   const settings = h("dl", { class: "settings" });
+  const showSettings = keepRows(settings, ([key, value]) => h("div", {}, h("dt", {}, key), h("dd", {}, value)));
   const problem = h("p", { class: "error", role: "alert" });
   const page = h("div", {},
     h("div", { class: "heading" }, h("div", {}, h("div", { class: "titles" }, title, state.el), facts), buttons),
@@ -147,9 +148,23 @@ export function monitorPage() {
     tiles,
     h("section", { class: "panel" }, h("div", { class: "panelhead" }, h("h2", {}, "Latency"), ranges), chart.el),
     h("div", { class: "columns" },
-      panel("Recent checks", plainTable("Recent checks", ["Time", "Result", "Latency", "Message", "Address"], checks), more),
-      h("div", {}, panel("Incidents", plainTable("Incidents", ["Start", "Length", "State", "Message"], incidents), noIncident), panel("Settings", settings))));
+      panel("Recent checks", plainTable("Recent checks", ["Time", "Result", "Latency", "Message", "Address"], [2], checks), more),
+      h("div", {}, panel("Incidents", incidentTable, noIncident), panel("Settings", settings))));
   const el = h("section", { class: "monitor-page", hidden: true }, h("p", { class: "back" }, h("a", { href: "#/" }, "All monitors")), problem, page);
+
+  // clear leaves nothing of the monitor that was open before.
+  function clear() {
+    row = undefined;
+    limit = 20;
+    slowAt = 0;
+    errors.clear();
+    setText(problem, "");
+    tiles.replaceChildren();
+    chart.clear();
+    for (const show of [showChecks, showIncidents, showSettings]) show([]);
+    // Nothing is known yet, so the page does not say that there is no incident.
+    incidentTable.hidden = noIncident.hidden = true;
+  }
 
   // load runs one read. A failure shows its message and keeps the old figures.
   // An answer that comes after a newer read of the same thing began is dropped.
@@ -167,14 +182,15 @@ export function monitorPage() {
       errors.delete(what);
     } catch (err) {
       if (isLate()) return;
-      errors.set(what, what + ": " + err.message);
+      errors.set(what, err.message);
     }
-    setText(problem, [...errors.values()].join(" "));
+    const same = Map.groupBy(errors.keys(), (name) => errors.get(name));
+    setText(problem, [...same].map(([message, names]) => names.join(", ") + ": " + message).join(" "));
   }
   const loadChecks = () => load("Recent checks", async (signal) => {
     const list = await call("GET monitors/{id}", { id, signal, query: { limit } });
     return () => {
-      checks.replaceChildren(...list.map(checkRow));
+      showChecks(list);
       more.hidden = list.length < limit || limit >= 1000;
     };
   });
@@ -187,16 +203,16 @@ export function monitorPage() {
     return () => tiles.replaceChildren(...reports.map((r, i) => availabilityTile(WINDOWS[i][1], r)));
   });
   const loadIncidents = () => load("Incidents", async (signal) => {
-    const list = (await call("GET monitors/{id}/incidents", { id, signal })) || [];
+    const list = await call("GET monitors/{id}/incidents", { id, signal });
     return () => {
-      incidents.replaceChildren(...list.map(incidentRow));
-      incidents.closest(".scroll").hidden = !list.length;
+      showIncidents(list);
+      incidentTable.hidden = !list.length;
       noIncident.hidden = list.length > 0;
     };
   });
   const loadSettings = () => load("Settings", async (signal) => {
     const config = await call("GET monitors/{id}/config", { id, signal });
-    return () => settings.replaceChildren(...settingsList(config, row).flat());
+    return () => showSettings(settingsList(config, row));
   });
 
   function loadSlow() {
@@ -227,17 +243,19 @@ export function monitorPage() {
       if (!buttons.children[i]) buttons.append(h("button", { type: "button", class: danger ? "danger" : "", onclick: () => actionsFor(row)[i].run() }));
       setText(buttons.children[i], label);
     });
-    if (row.last_at !== seen) {
+    const isDue = Date.now() - slowAt > SLOW_REFRESH || (before && before.state !== row.state);
+    if (isDue) loadSlow();
+    if (isDue || row.last_at !== seen) {
       seen = row.last_at;
       loadChecks();
     }
-    if (Date.now() - slowAt > SLOW_REFRESH || (before && before.state !== row.state)) loadSlow();
     tick();
   }
 
   function tick() {
     if (!row) return;
     setText(age, isTime(row.last_at) ? `Last check ${duration(now() - Date.parse(row.last_at))} ago` + (row.last_rtt_ns ? ", " + latency(row.last_rtt_ns) : "") : "No check yet");
+    for (const el of incidents.querySelectorAll("[data-since]")) setText(el, openFor(el.dataset.since));
   }
 
   return {
@@ -245,13 +263,8 @@ export function monitorPage() {
     title: () => row?.name || "",
     show(next) {
       id = next;
-      row = undefined;
-      seen = "";
-      limit = 20;
-      slowAt = 0;
       abort = new AbortController();
-      errors.clear();
-      setText(problem, "");
+      clear();
       el.hidden = false;
       scrollTo(0, 0);
       update();
@@ -262,10 +275,9 @@ export function monitorPage() {
     },
     update,
     tick,
-    // reload follows a change that a user made.
+    // reload follows a change that a user made, and a lost connection.
     reload() {
       slowAt = 0;
-      seen = "";
       update();
     },
   };

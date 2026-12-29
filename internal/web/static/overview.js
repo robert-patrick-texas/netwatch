@@ -55,7 +55,7 @@ function monitorRow(id) {
   const link = h("a", { href: "#/monitor/" + id });
   const group = h("span", { class: "where" });
   const why = h("span", { class: "why" });
-  const sub = h("div", { class: "sub" }, group, why);
+  const sub = h("div", { class: "sub" }, why, group);
   const type = h("td", { class: "type", role: "cell" });
   const target = h("td", { class: "target", role: "cell" });
   const rtt = h("td", { class: "num rtt", role: "cell" });
@@ -131,6 +131,10 @@ export function overview() {
   const rows = new Map(); // monitor ID -> monitorRow
   const sections = new Map(); // group ID, or "problems" -> section
   const closed = readClosed();
+  // While a filter is on, every section starts open: else a match could be out
+  // of sight. What the user closes then is for this filter only.
+  const closedHere = new Set();
+  let filtered = false;
   let wanted = ""; // the state to show, or "" for all
   let scroll = 0;
 
@@ -138,12 +142,12 @@ export function overview() {
   const chipBar = h("div", { class: "chips", role: "group", "aria-label": "Show by state" },
     ["", ...Object.keys(STATES)].map((state) => {
       const count = h("b");
-      const chip = h("button", { type: "button", class: "chip " + state, onclick: () => { wanted = wanted === state ? "" : state; update(); } },
+      const chip = h("button", { type: "button", class: "chip " + state, onclick: () => { wanted = wanted === state ? "" : state; filter(); } },
         state && icon(state), count, h("span", {}, state ? STATES[state] : "All"));
       chips.set(state, { chip, count });
       return chip;
     }));
-  const search = h("input", { type: "search", "aria-label": "Filter", placeholder: "Name, target, type, group, tag", oninput: update });
+  const search = h("input", { type: "search", "aria-label": "Filter", placeholder: "Name, target, type, group, tag", oninput: filter });
   const add = h("button", { type: "button", class: "primary", onclick: addMonitor }, "Add monitor");
   const result = h("p", { class: "result", role: "status" });
   const table = h("table", { class: "monitors", role: "table", "aria-label": "Monitors" },
@@ -157,20 +161,26 @@ export function overview() {
     h("div", { class: "toolbar" }, search, result, add),
     table, empty);
 
+  const closedNow = () => (filtered ? closedHere : closed);
   function sectionFor(key) {
     if (!sections.has(key)) {
-      sections.set(key, section(() => closed.has(key), () => {
-        closed.has(key) ? closed.delete(key) : closed.add(key);
-        localStorage.setItem(CLOSED_KEY, JSON.stringify([...closed]));
+      sections.set(key, section(() => closedNow().has(key), () => {
+        if (!closedNow().delete(key)) closedNow().add(key);
+        if (!filtered) localStorage.setItem(CLOSED_KEY, JSON.stringify([...closed]));
         update();
       }));
     }
     return sections.get(key);
   }
 
+  function filter() {
+    closedHere.clear();
+    update();
+  }
+
   function matches(row, words) {
     if (wanted && stateOf(row) !== wanted) return false;
-    const text = [row.name, row.target, row.type, groupPath(row.group_id) || row.group, row.message, ...(row.tags || [])].join(" ").toLowerCase();
+    const text = [row.name, row.target, row.type, groupPath(row.group_id) || row.group, row.message, ...row.tags].join(" ").toLowerCase();
     return words.every((w) => text.includes(w));
   }
 
@@ -193,7 +203,7 @@ export function overview() {
     }
     const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
     const shown = all.filter((r) => matches(r, words));
-    const filtered = words.length > 0 || wanted !== "";
+    filtered = words.length > 0 || wanted !== "";
     setText(result, filtered ? `${shown.length} of ${all.length} shown` : "");
     add.hidden = !canWrite();
 

@@ -4,7 +4,7 @@
 import { call } from "./api.js";
 import { ask, field, select } from "./dialog.js";
 import { h, note } from "./dom.js";
-import { latency, outcome } from "./format.js";
+import { duration, meanLatency, outcome } from "./format.js";
 import { groupForm, monitorForm } from "./forms.js";
 import { changed, isRoot } from "./model.js";
 
@@ -16,7 +16,7 @@ async function run(name, action) {
     const text = await action();
     note(name + ": " + text);
   } catch (err) {
-    note(name + ": " + err.message, true);
+    note(name + ": " + err.message, "error");
   }
   changed();
 }
@@ -76,10 +76,11 @@ export function actionsFor(row) {
   const { monitor_id: id, name } = row;
   return [
     { label: "Check now", run: () => run(name, async () => {
-      note(name + ": check runs…");
+      const long = row.spread_n > 1 ? ` Its ${row.spread_n} probes take up to ${duration(row.interval / 1e6)}.` : "";
+      note(name + ": check runs…" + long, "busy");
       const result = await call("POST monitors/{id}/check", { id });
-      const rtt = result.rtts_ns?.length ? ", " + latency(result.rtts_ns[0]) : "";
-      return outcome(result.outcome).label + rtt + (result.outcome === "ok" || !result.message ? "" : ". " + result.message);
+      const rtt = result.rtts_ns ? ", " + meanLatency(result.rtts_ns) : "";
+      return outcome(result).label + rtt + (result.outcome === "ok" || !result.message ? "" : ". " + result.message);
     }) },
     row.paused
       ? { label: "Resume", run: () => run(name, async () => { await call("POST monitors/{id}/resume", { id }); return "resumed."; }) }
@@ -91,7 +92,7 @@ export function actionsFor(row) {
       try {
         monitorForm(await call("GET monitors/{id}/config", { id }));
       } catch (err) {
-        note(name + ": " + err.message, true);
+        note(name + ": " + err.message, "error");
       }
     } },
     { label: "Delete…", danger: true, run: () => remove(id, name) },
@@ -105,25 +106,40 @@ export function menuButton(actions) {
   return button;
 }
 
+const menu = document.getElementById("menu");
+let opener; // the button that opened the menu last
+let openedAt; // the place of that button
+
 function openMenu(button, actions) {
-  const menu = document.getElementById("menu");
-  menu.replaceChildren(...actions.map(({ label, danger, run: act }) =>
+  const name = button.getAttribute("aria-label");
+  menu.replaceChildren(h("p", { "aria-hidden": "true" }, name), ...actions.map(({ label, danger, run: act }) =>
     h("button", { type: "button", role: "menuitem", class: danger ? "danger" : "", onclick: () => { menu.hidePopover(); act(); } }, label)));
-  menu.setAttribute("aria-label", button.getAttribute("aria-label"));
+  menu.setAttribute("aria-label", name);
   menu.showPopover();
   const at = button.getBoundingClientRect();
   const below = at.bottom + menu.offsetHeight + 8 < innerHeight;
   menu.style.left = Math.max(8, at.right - menu.offsetWidth) + "px";
-  menu.style.top = (below ? at.bottom + 4 : at.top - menu.offsetHeight - 4) + "px";
-  menu.firstElementChild.focus();
+  menu.style.top = (below ? at.bottom + 4 : Math.max(8, at.top - menu.offsetHeight - 4)) + "px";
+  opener = button;
+  openedAt = at;
+  menu.querySelector("button").focus();
 }
 
-document.getElementById("menu").addEventListener("keydown", (event) => {
-  const items = [...event.currentTarget.children];
+// The menu stays where it opened. When the page moves its button away, it would
+// stand beside another row, so it closes.
+function closeWhenAway() {
+  const at = opener?.getBoundingClientRect();
+  if (at && (Math.abs(at.top - openedAt.top) > 1 || Math.abs(at.right - openedAt.right) > 1)) menu.hidePopover();
+}
+addEventListener("scroll", closeWhenAway, { capture: true, passive: true });
+addEventListener("resize", closeWhenAway);
+
+menu.addEventListener("keydown", (event) => {
+  const items = [...menu.querySelectorAll("button")];
   const at = items.indexOf(document.activeElement);
   const to = { ArrowDown: (at + 1) % items.length, ArrowUp: (at - 1 + items.length) % items.length, Home: 0, End: items.length - 1 }[event.key];
   if (to !== undefined) {
     event.preventDefault();
     items[to].focus();
-  } else if (event.key === "Tab") event.currentTarget.hidePopover();
+  } else if (event.key === "Tab") menu.hidePopover();
 });

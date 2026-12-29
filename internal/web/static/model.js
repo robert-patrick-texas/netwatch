@@ -68,11 +68,12 @@ export const byRowName = (a, b) => byName(a.name, b.name);
 // groupPath names a group with its parents: "Sites / East". The name of the root
 // group says nothing about what is in it, so it shows only on its own.
 export function groupPath(id) {
-  const names = [];
-  for (let g = model.groups.get(id); g && names.length < 20; g = model.groups.get(g.parent_id)) {
-    if (!isRoot(g) || !names.length) names.unshift(g.name);
-  }
-  return names.join(" / ");
+  return [...above(id)].filter((g, i) => !i || !isRoot(g)).map((g) => g.name).reverse().join(" / ");
+}
+
+// above gives a group and then its parents. The limit ends a loop of parents.
+export function* above(id) {
+  for (let g = model.groups.get(id), n = 0; g && n < 20; g = model.groups.get(g.parent_id), n++) yield g;
 }
 
 // groupsByPath lists the groups as [group, path], in the order of a tree.
@@ -86,13 +87,13 @@ export function groupsByPath() {
 export const isRoot = (group) => !group.parent_id && group.name === "root";
 
 // The bars of the last checks: a taller bar is a worse result, so the strip
-// reads without color.
-const HEIGHT = { ok: 6, degraded: 11 };
+// reads without color. A check that netwatch could not run is no result.
+const HEIGHT = { not_run: 3, ok: 6, degraded: 11 };
 export const STRIP = { checks: 30, step: 5, height: 16 };
 
 // stripPaths returns the SVG path of each kind of bar, the newest at the right.
 export function stripPaths(recent) {
-  const paths = { none: "", ok: "", degraded: "", bad: "" };
+  const paths = { none: "", not_run: "", ok: "", degraded: "", bad: "" };
   const missing = STRIP.checks - recent.length;
   for (let i = 0; i < STRIP.checks; i++) {
     const outcome = recent[i - missing];
@@ -106,11 +107,12 @@ export function stripPaths(recent) {
 // stripText says the same in words.
 export function stripText(recent) {
   if (!recent.length) return "No checks yet";
-  const count = (test) => recent.filter(test).length;
-  const ok = count((o) => o === "ok");
-  const degraded = count((o) => o === "degraded");
+  const count = (name) => recent.filter((o) => o === name).length;
+  const [ok, degraded, notRun] = ["ok", "degraded", "not_run"].map(count);
+  const failed = recent.length - ok - degraded - notRun;
   const parts = [ok + " OK"];
   if (degraded) parts.push(degraded + " degraded");
-  if (recent.length > ok + degraded) parts.push(recent.length - ok - degraded + " failed");
+  if (failed) parts.push(failed + " failed");
+  if (notRun) parts.push(notRun + " could not run");
   return `Last ${plural(recent.length, "check")}: ${parts.join(", ")}`;
 }

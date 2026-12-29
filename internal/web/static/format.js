@@ -1,9 +1,9 @@
 // How values read on the page.
 
 const SECOND = 1000;
-const MINUTE = 60 * SECOND;
-const HOUR = 60 * MINUTE;
-const DAY = 24 * HOUR;
+export const MINUTE = 60 * SECOND;
+export const HOUR = 60 * MINUTE;
+export const DAY = 24 * HOUR;
 
 // latency takes nanoseconds. No reply has no latency: it is never zero.
 export function latency(ns) {
@@ -13,6 +13,9 @@ export function latency(ns) {
   if (ns < 1e9) return (ns / 1e6).toFixed(0) + " ms";
   return (ns / 1e9).toFixed(2) + " s";
 }
+
+// meanLatency takes the replies of one check, as the chart does.
+export const meanLatency = (rtts = []) => latency(rtts.reduce((sum, ns) => sum + ns, 0) / rtts.length);
 
 // duration takes milliseconds and keeps the two largest units.
 export function duration(ms) {
@@ -36,7 +39,7 @@ export function percent(ratio, digits = 3) {
 }
 
 const full = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
-const day = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+export const day = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const short = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
@@ -60,6 +63,9 @@ const OUTCOMES = {
   degraded: { label: "Degraded", state: "degraded" },
   fail: { label: "Failed", state: "down" },
   timeout: { label: "Timed out", state: "down" },
-  error: { label: "Could not run", state: "down" },
+  error: { label: "Error", state: "down" },
 };
-export const outcome = (name) => OUTCOMES[name] || { label: name || "None", state: "unknown" };
+// outcome names the result of a check. One that netwatch itself could not run
+// says nothing about the target, so it does not look like a failure.
+export const outcome = ({ collector_self: isOwn, outcome: name }) =>
+  (!isOwn && OUTCOMES[name]) || { label: isOwn ? "Could not run" : name, state: "unknown" };

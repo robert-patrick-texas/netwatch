@@ -76,7 +76,7 @@ Its availability, its latency over 2 hours to 30 days, its last checks, its inci
 settings. "Check now" runs a check at once. "Maintenance" goes on measuring, but sends no
 notifications.
 
-![The page of one monitor: three availability figures, the latency chart, the recent checks and the incidents](docs/images/monitor.png)
+![The page of one monitor: two availability figures, the latency chart, the recent checks and the incidents](docs/images/monitor.png)
 
 ### Change it
 

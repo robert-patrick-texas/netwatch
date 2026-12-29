@@ -1,12 +1,9 @@
 // The latency chart: the mean as a line, the lowest to the highest reply as a
 // band, and a row of marks for the times when checks failed.
 
-import { h, s } from "./dom.js";
-import { dateTime, latency, shortTime } from "./format.js";
+import { h, plainTable, s } from "./dom.js";
+import { DAY, HOUR, MINUTE, dateTime, day, latency, shortTime } from "./format.js";
 
-const MINUTE = 60_000;
-const HOUR = 60 * MINUTE;
-const DAY = 24 * HOUR;
 const HEIGHT = 220;
 const PAD = { top: 10, right: 12, bottom: 42, left: 58 };
 const LOST_ROW = 14; // the height of the row of marks under the plot
@@ -53,7 +50,6 @@ function timeTicks(from, to, count) {
 }
 
 const hour = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
-const day = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 
 // scaleTop keeps one very slow reply from flattening the rest. The axis holds
 // every mean and 98 of 100 highest replies, and all of them when they are close.
@@ -77,9 +73,7 @@ export function latencyChart() {
     h("li", {}, h("i", { class: "key lost" }), "Failed checks"));
   const body = h("tbody");
   const table = h("details", { ontoggle: () => fillTable() }, h("summary", {}, "Show as a table"),
-    h("div", { class: "scroll", tabindex: "0", role: "region", "aria-label": "Latency table" }, h("table", { class: "plain" },
-      h("thead", {}, h("tr", {}, ["From", "Mean", "Lowest", "Highest", "Failed"].map((t, i) => h("th", { scope: "col", class: i ? "num" : "" }, t)))),
-      body)));
+    plainTable("Latency table", ["From", "Mean", "Lowest", "Highest", "Failed"], [1, 2, 3, 4], body));
   const el = h("div", {}, legend, figure, caption, table, readout);
   let data; // {points, from, to, step, gap}
   let plot; // what the pointer needs: {x, cursor, dot, y}
@@ -102,8 +96,8 @@ export function latencyChart() {
     const measured = points.filter((p) => p.ok);
     plot = null;
     if (!points.length) {
-      figure.replaceChildren(h("p", { class: "empty" }, "No checks in this time."));
-      figure.setAttribute("aria-label", "Latency: no checks in this time");
+      figure.replaceChildren(h("p", { class: "empty" }, "No result in this time."));
+      figure.setAttribute("aria-label", "Latency: no result in this time");
       caption.textContent = "";
       return;
     }
@@ -221,6 +215,15 @@ export function latencyChart() {
       data = next;
       draw();
       fillTable();
+    },
+    // clear takes the figures of one monitor away before another one shows.
+    clear() {
+      data = plot = undefined;
+      at = -1;
+      figure.replaceChildren();
+      figure.setAttribute("aria-label", "Latency");
+      caption.textContent = readout.textContent = "";
+      body.replaceChildren();
     },
   };
 }

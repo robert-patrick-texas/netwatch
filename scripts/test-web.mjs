@@ -172,6 +172,36 @@ step("an update leaves an open menu and the focus alone", async () => {
   assert.equal(urls.length, before, "the update came over the stream, not from a new request");
 });
 
+step("the menu names its monitor, and closes when its row moves away", async () => {
+  await page.setViewportSize({ width: 1440, height: 260 });
+  await button("Actions for web").click();
+  const menu = page.locator("#menu");
+  await menu.getByText("Actions for web").waitFor();
+  await page.mouse.move(10, 200);
+  await page.mouse.wheel(0, 60);
+  await menu.waitFor({ state: "hidden" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+});
+
+step("a filter shows what it finds in a closed section too", async () => {
+  const section = page.getByRole("button", { name: "root", exact: true });
+  await section.click();
+  await row(NASTY).waitFor({ state: "detached" });
+  await field("Filter").fill("img");
+  await row(NASTY).waitFor();
+  await section.click(); // for this filter only
+  await row(NASTY).waitFor({ state: "detached" });
+  await field("Filter").fill("img src");
+  await row(NASTY).waitFor();
+  await field("Filter").fill("");
+  await row(NASTY).waitFor({ state: "detached" });
+  await page.reload();
+  await row("web").waitFor();
+  assert.equal(await row(NASTY).count(), 0, "the section stays closed for the next visit");
+  await section.click();
+  await row(NASTY).waitFor();
+});
+
 step("the filters take text and a state", async () => {
   await field("Filter").fill("lab");
   await page.getByText("1 of 2 shown").waitFor();
@@ -187,10 +217,12 @@ step("the page of a monitor has its own address, figures, checks and settings", 
   await page.getByRole("heading", { name: "web" }).waitFor();
   assert.match(page.url(), /#\/monitor\/\w+$/);
   await page.reload();
-  await page.locator(".tile").nth(2).getByText("Little data:").waitFor();
+  await page.locator(".tile").nth(1).getByText("Little data:").waitFor();
   await page.locator(".chart svg").waitFor();
   await page.getByText(/\d of \d failed \(\d+/).waitFor();
-  await page.getByRole("region", { name: "Incidents" }).getByText(/^Open/).waitFor();
+  const open = page.getByRole("region", { name: "Incidents" }).getByText(/^Open/);
+  const length = await open.textContent();
+  await until("the length of the open incident grows", async () => (await open.textContent()) !== length);
   assert.ok(await page.getByRole("region", { name: "Recent checks" }).getByRole("row").count() >= 6);
   await page.locator(".settings").getByText("http://127.0.0.1:8090/").waitFor();
   await page.locator(".chart").focus();
@@ -199,11 +231,57 @@ step("the page of a monitor has its own address, figures, checks and settings", 
   await shot("monitor");
 });
 
+step("a new check leaves a text selection alone", async () => {
+  const checks = page.getByRole("region", { name: "Recent checks" }).locator("tbody tr");
+  const before = await checks.count();
+  await checks.first().locator("td").last().selectText();
+  await cli("check", page.url().split("/").at(-1));
+  await until("the new check shows", async () => (await checks.count()) === before + 1);
+  assert.equal(await page.evaluate(() => String(getSelection())), "127.0.0.1");
+});
+
+step("the page of a monitor shows nothing of the one before it", async () => {
+  // From a healthy monitor with no incident to one that is down.
+  const address = page.url();
+  const { monitor_id: id } = JSON.parse(await cli("status", "--json")).find((r) => r.name === NASTY);
+  await page.goto(HOME + "#/monitor/" + id);
+  await page.getByText("No incidents.").waitFor();
+  await page.locator(".tile").first().waitFor();
+  await page.locator(".chart svg").waitFor();
+  // First the reads do not answer, and then they fail.
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  await page.route(/\/api\/v1\/monitors\//, async (r) => {
+    await held;
+    return r.fulfill({ status: 500, json: { error: "disk fault" } });
+  });
+  await page.goto(address);
+  await page.getByRole("heading", { name: "web" }).waitFor();
+  const wantNothing = async () => {
+    for (const part of [".tile", ".chart svg", ".settings dt", ".columns tbody tr"]) assert.equal(await page.locator(part).count(), 0, part);
+    assert.equal(await page.locator(".caption").textContent(), "");
+    assert.equal(await page.getByText("No incidents.").isVisible(), false, "nobody has read the incidents");
+  };
+  await wantNothing();
+  release();
+  await page.getByText(/^(\w+( \w+)?, ){4}\w+( \w+)?: disk fault$/).waitFor(); // the five parts, and the message once
+  await wantNothing();
+  await page.unrouteAll();
+  await page.reload();
+});
+
 step("edit, pause, resume and maintenance", async () => {
   status = 200;
   await button("Edit…").click();
   await field("Name").fill("web-1");
   await page.getByText("Limits").click();
+  for (const name of ["Probes per interval", "Failures before down", "Successes before healthy"]) {
+    const old = await field(name).inputValue();
+    await field(name).fill("5000");
+    await button("Save").click();
+    assert.ok(await field(name).evaluate((el) => el === document.activeElement && el.validity.rangeOverflow), "the browser points at " + name);
+    await field(name).fill(old);
+  }
   await field("Timeout in seconds").fill("2.5");
   await field("Successes before healthy").fill("1");
   await button("Save").click();
@@ -271,7 +349,7 @@ step("groups: add, use, refuse to delete while in use, delete", async () => {
   await page.getByRole("link", { name: "Groups" }).click();
   await act("Lab", "Delete…");
   await button("Delete").click();
-  await until("the dialog says why", async () => (await page.getByRole("alert").last().textContent()) !== "");
+  await page.getByRole("dialog").getByText("the group still holds monitors or groups", { exact: true }).waitFor();
   await button("Cancel").click();
   await act("Lab", "Edit…");
   await field("Name").fill("Lab 2");
@@ -299,24 +377,39 @@ step("the page says when its data is old, and comes back by itself", async () =>
   await stopDaemon();
   await page.getByText(/No connection to netwatch. The data on this page is .* old/).waitFor();
   assert.equal(await row(NASTY).count(), 1, "the last data stays on the page");
+  // nginx answers 502 now. What failed comes at once when the daemon is back.
+  await row(NASTY).getByRole("link").click();
+  await page.getByText(/^(\w+( \w+)?, ){4}\w+( \w+)?: No answer from netwatch\.$/).waitFor();
   await startDaemon();
   await page.getByText(/^Live/).waitFor();
+  await page.locator(".tile").first().waitFor();
+  await page.locator(".settings").getByText("http://127.0.0.1:8090/").waitFor();
+  assert.equal(await page.locator(".monitor-page .error").textContent(), "");
+  await page.getByRole("link", { name: "Monitors", exact: true }).click();
 });
 
 step("the page says what the daemon could not do", async () => {
   const ping = {
     monitor_id: "a1", name: "ping", type: "icmp", target: "192.0.2.10", state: "stale", last_outcome: "ok", last_at: "2026-01-02T03:04:05Z",
-    interval: 60e9, group: "root", tags: [], recent: ["ok", "error"], message: "netwatch may not send pings", collector_degraded: true,
+    interval: 60e9, group: "root", tags: [], recent: ["ok", "fail", "not_run"], message: "netwatch may not send pings", collector_degraded: true,
   };
   const back = { ...ping, monitor_id: "a2", name: "back", state: "down", recent: ["fail", "ok"], message: "" };
-  const rows = `event: snapshot\ndata: ${JSON.stringify({ at: new Date(), rows: [ping, back] })}\n\n`;
+  const gone = { ...back, monitor_id: "a3", name: "gone", group: "Boston Core", recent: ["fail"], message: "dial tcp 192.0.2.10:8091: connect: connection refused" };
+  const rows = `event: snapshot\ndata: ${JSON.stringify({ at: new Date(), rows: [ping, back, gone] })}\n\n`;
   let health = { spool_full: true, spool_rejected: 2, group_problems: 1 };
   await page.route("**/api/v1/health", (r) => r.fulfill({ json: health }));
   await page.route("**/api/v1/events", (r) => r.fulfill({ contentType: "text/event-stream", body: rows }));
   await page.reload();
   await row("ping").getByText("No new result. netwatch may not send pings").waitFor();
   await row("back").getByText("The last check was OK").waitFor();
-  await page.getByText(/^The spool is full/).waitFor();
+  assert.equal(await strip("ping"), "Last 3 checks: 1 OK, 1 failed, 1 could not run");
+  for (const width of [390, 768, 1081, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    const [has, needs] = await row("gone").locator(".why").evaluate((el) => [el.clientHeight, el.scrollHeight]);
+    assert.ok(has > 0 && needs <= has, `the reason is cut off in a window of ${width}px`);
+  }
+  await shot("problems");
+  await page.getByText(/^The spool is full. A new result is lost if/).waitFor();
   await page.getByText(/^1 group with a missing parent/).waitFor();
   await page.getByText(/^2 results set aside/).waitFor();
   await button("Hide").click();
@@ -355,7 +448,11 @@ step("a monitor's page has no hole and no late answer, and a broken address says
   await page.route("**/monitors/*?limit=*", async (r) => {
     const limit = Number(new URL(r.request().url()).searchParams.get("limit"));
     if (limit === 20) await held;
-    return r.fulfill({ json: Array(limit).fill({ finished_at: new Date(end), outcome: "ok", sent: 1, ok: 1 }) });
+    const list = Array.from({ length: limit }, (_, i) => ({ id: "c" + i, finished_at: new Date(end), outcome: "ok", sent: 1, ok: 1 }));
+    Object.assign(list[0], { outcome: "error", collector_self: true });
+    Object.assign(list[1], { outcome: "error" });
+    Object.assign(list[2], { sent: 3, ok: 3, rtts_ns: [1e6, 2e6, 6e6] });
+    return r.fulfill({ json: list });
   });
   await row(NASTY).getByRole("link").click();
   await page.locator(".chart svg").waitFor();
@@ -368,6 +465,9 @@ step("a monitor's page has no hole and no late answer, and a broken address says
   await (await late).finished();
   await page.evaluate(() => new Promise(requestAnimationFrame));
   assert.equal(await checks.count(), 100);
+  await checks.nth(0).locator(".state.unknown").getByText("Could not run").waitFor(); // not the target's fault
+  await checks.nth(1).locator(".state.down").getByText("Error").waitFor();
+  await checks.nth(2).getByText("3.0 ms").waitFor(); // the mean, as in the chart
   await page.unrouteAll();
 
   await page.goto(HOME + "#/monitor/%E0%A4%A");
@@ -386,12 +486,22 @@ step("the target has room at every width", async () => {
 
 step("a phone shows all of it with no sideways scroll", async () => {
   await page.setViewportSize({ width: 390, height: 844 });
+  let parent = "root";
+  for (const name of ["Sites", "Boston", "Boston Core"]) {
+    await cli("group", "add", "--name", name, "--parent", parent);
+    parent = name;
+  }
   for (const hash of ["#/", "#/groups"]) {
     await page.goto(HOME + hash);
+    await page.reload(); // the groups come every 15 s
     await page.getByRole("rowheader").first().waitFor();
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), hash + " is wider than the phone");
+    assert.ok((await page.locator(".top").boundingBox()).height < 60, "the header has a second line");
+    await shot(hash === "#/" ? "phone" : "phone-groups");
   }
-  await shot("phone");
+  await page.getByRole("rowheader", { name: "Sites / Boston / Boston Core" }).waitFor();
+  const [has, needs] = await page.getByRole("region", { name: "Groups" }).evaluate((el) => [el.clientWidth, el.scrollWidth]);
+  assert.ok(needs <= has, "the buttons of the groups are cut off");
 });
 
 step("a change from elsewhere shows by itself, and a revoked token leads back to the sign-in", async () => {
@@ -401,6 +511,25 @@ step("a change from elsewhere shows by itself, and a revoked token leads back to
   await cli("group", "add", "--name", "Elsewhere");
   await page.clock.fastForward(15_000);
   await page.getByRole("rowheader", { name: "Elsewhere" }).waitFor();
+
+  // A note about work that still runs stays until the result comes.
+  const { monitor_id: slow } = JSON.parse(await cli("status", "--json"))[0];
+  await cli("edit", slow, "--spread-n", "3");
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  await page.route("**/monitors/*/check", async (r) => {
+    await held;
+    return r.fulfill({ json: { outcome: "ok", rtts_ns: [1e6, 2e6, 6e6] } });
+  });
+  await page.getByRole("link", { name: "Monitors", exact: true }).click();
+  await until("the edit shows", async () => {
+    await act(NASTY, "Check now");
+    return /check runs… Its 3 probes take up to 15 min\.$/.test(await page.locator("#note span").textContent());
+  });
+  await page.clock.fastForward(8_000);
+  await page.locator("#note").getByText(/check runs…/).waitFor();
+  release();
+  await page.locator("#note").getByText(/: OK, 3\.0 ms$/).waitFor();
 
   const api = async (path, method = "GET") =>
     (await fetch("http://127.0.0.1:19850/api/v1/" + path, { method, headers: { Authorization: "Bearer " + secrets.admin } })).json();

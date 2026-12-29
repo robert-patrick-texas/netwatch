@@ -1,7 +1,7 @@
 // The groups page: the tree, with each group's interval and size.
 
 import { groupActions, menuButton } from "./actions.js";
-import { arrange, h, keepFocus, setAttr, setText } from "./dom.js";
+import { arrange, h, keepFocus, plainTable, setAttr, setText } from "./dom.js";
 import { duration, plural } from "./format.js";
 import { groupForm } from "./forms.js";
 import { canWrite, groupsByPath, model } from "./model.js";
@@ -36,10 +36,7 @@ export function groupsPage() {
     h("h1", { tabindex: "-1" }, "Groups"),
     h("p", { class: "facts" }, "A monitor without an interval of its own takes it from its group, or from the nearest group above."),
     h("div", { class: "toolbar" }, count, add),
-    h("div", { class: "scroll", tabindex: "0", role: "region", "aria-label": "Groups" }, h("table", { class: "plain" },
-      h("thead", {}, h("tr", {}, ["Group", "Interval", "Monitors", "Tags"].map((t) => h("th", { scope: "col", class: t === "Monitors" ? "num" : "" }, t)),
-        h("th", { scope: "col" }, h("span", { class: "sr" }, "Actions")))),
-      body)));
+    plainTable("Groups", ["Group", "Interval", "Monitors", "Tags", h("span", { class: "sr" }, "Actions")], [2], body));
 
   function update() {
     if (el.hidden) return;

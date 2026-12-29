@@ -3,7 +3,7 @@
 import { call } from "./api.js";
 import { ask, field, select } from "./dialog.js";
 import { h, note } from "./dom.js";
-import { changed, groupsByPath, isRoot, model } from "./model.js";
+import { above, changed, groupsByPath, isRoot } from "./model.js";
 
 const NS = 1e9; // nanoseconds in a second
 
@@ -50,17 +50,15 @@ export const TYPES = {
 
 const splitTags = (text) => text.split(",").map((t) => t.trim()).filter(Boolean);
 const number = (name, value, props) => h("input", { type: "number", name, value: String(value), ...props });
+const COUNT = { min: 1, max: 1000, required: true }; // the limits of the API
 const text = (name, value, props) => h("input", { type: "text", name, value: value || "", autocomplete: "off", spellcheck: "false", ...props });
 
 const groupPairs = () => groupsByPath().map(([g, path]) => [g.id, path]);
 
 // parentSelect leaves out the group itself and what is in it.
 function parentSelect(value, group) {
-  const inside = (g) => {
-    for (let depth = 0; g && depth < 20; g = model.groups.get(g.parent_id), depth++) if (g.id === group?.id) return true;
-    return false;
-  };
-  return select("parent_id", [...groupPairs().filter(([id]) => !inside(model.groups.get(id))), ["", "None"]], value);
+  const isInside = ([id]) => [...above(id)].some((g) => g.id === group?.id);
+  return select("parent_id", [...groupPairs().filter((pair) => !isInside(pair)), ["", "None"]], value);
 }
 
 const NEW_MONITOR = {
@@ -70,7 +68,7 @@ const NEW_MONITOR = {
 
 // monitorForm adds a monitor, or edits the one that config describes.
 export function monitorForm(config) {
-  const old = { ...NEW_MONITOR, ...config, params: config?.params || {}, tags: config?.tags || [] };
+  const old = { ...NEW_MONITOR, ...config };
   old.ip_family ||= "any";
   old.spread_n ||= 1;
 
@@ -109,9 +107,9 @@ export function monitorForm(config) {
       extra,
       h("details", {}, h("summary", {}, "Limits"), h("div", { class: "fields" },
         field("Timeout in seconds", number("timeout", old.timeout ? old.timeout / NS : "", { min: 0, step: "any" }), "The default when empty"),
-        field("Probes per interval", number("spread_n", old.spread_n, { min: 1, required: true })),
-        field("Failures before down", number("fail_threshold", old.fail_threshold, { min: 1, required: true })),
-        field("Successes before healthy", number("recover_threshold", old.recover_threshold, { min: 1, required: true })),
+        field("Probes per interval", number("spread_n", old.spread_n, COUNT)),
+        field("Failures before down", number("fail_threshold", old.fail_threshold, COUNT)),
+        field("Successes before healthy", number("recover_threshold", old.recover_threshold, COUNT)),
         field("IP version", select("ip_family", FAMILIES, old.ip_family)))),
     ],
     async onSubmit(form) {
@@ -143,7 +141,7 @@ export function monitorForm(config) {
       } else {
         const added = await call("POST monitors", { body: { ...next, type: type.value } });
         note("Added " + next.name + ". Its first check runs now.");
-        call("POST monitors/{id}/check", { id: added.id }).then(changed, (err) => note(next.name + ": " + err.message, true));
+        call("POST monitors/{id}/check", { id: added.id }).then(changed, (err) => note(next.name + ": " + err.message, "error"));
       }
       changed();
     },
