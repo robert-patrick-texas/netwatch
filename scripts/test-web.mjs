@@ -334,6 +334,28 @@ step("a save leaves what the user did not touch as the command line set it", asy
   for (const name of ["East", "Sites"]) await cli("group", "delete", name);
 });
 
+step("a monitor that moves to another server asks for its secrets again", async () => {
+  await page.getByRole("link", { name: "Monitors", exact: true }).click();
+  await cli("add", "--name", "signed", "--type", "http", "--target", "http://127.0.0.1:8090/", "--interval", "15m", "--param", "authorization=Bearer old");
+  await act("signed", "Edit…");
+  await field("Target").fill("http://127.0.0.1:8090/a"); // the same server
+  await button("Save").click();
+  await page.locator("dialog").waitFor({ state: "detached" });
+  await act("signed", "Edit…");
+  await field("Target").fill("http://localhost:8090/");
+  await button("Save").click();
+  await page.locator("dialog").getByText("another server: enter these parameters again, or remove them: authorization").waitFor();
+  await page.locator("dialog").getByText("Check settings").click();
+  await field("Authorization").fill("Bearer new");
+  await button("Save").click();
+  await page.locator("dialog").waitFor({ state: "detached" });
+  const { monitor_id: id } = JSON.parse(await cli("status", "--json")).find((r) => r.name === "signed");
+  const config = JSON.parse(await cli("show", id, "--json"));
+  assert.deepEqual([config.target, config.params], ["http://localhost:8090/", { authorization: "***" }]);
+  await cli("delete", id, "--yes");
+  await row("signed").waitFor({ state: "detached" });
+});
+
 step("groups: add, use, refuse to delete while in use, delete", async () => {
   await page.getByRole("link", { name: "Groups" }).click();
   await button("Add group").click();
