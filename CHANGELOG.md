@@ -2,8 +2,116 @@
 
 ## Unreleased
 
+Edit and delete, a new web UI, and results that survive a database outage in full. An upgrade
+from 0.1.0 keeps all data. Read "Changed" first if you have scripts that use the CLI or the API.
+
+### Added
+
+- **Edit and delete** monitors and groups, in the web UI, the API and the CLI: `netwatch show`,
+  `edit`, `delete --yes`, and `group list|add|edit|delete`. An edit changes only the settings you
+  give, and the next check uses them. `delete` without `--yes` says what would go, and deletes
+  nothing.
+- **More settings for a monitor:** timeout, failure and recovery thresholds, IP family and tags,
+  when you add, edit or import it.
+- **A new web UI.** The overview counts the monitors by state, lists the problems first with their
+  reason, and groups the rest. Filter it by text or by state. The strip beside each monitor shows
+  its last 30 real checks; before, it repeated the current state.
+- **A page for each monitor,** with its own address: availability for 24 hours, 7 days and 30 days
+  with how much of the time was measured, a latency chart, recent checks, incidents and settings.
+- **The web UI fits more places:** a phone, a keyboard, a screen reader, the system's light or dark
+  theme, and a path behind a reverse proxy, such as `https://example.com/netwatch/`.
+  `docs/TLS.md` has a complete nginx example.
+- **The history of each pause and maintenance window.** An upgrade starts it for a monitor that is
+  paused or in maintenance.
+- **A notice after a stop that was not clean,** to each notification channel, at most one in each
+  hour of the clock. Health shows `unclean_start`.
+- **Health and `/metrics` say more:** a database that is down (`database_down`), results that wait
+  for it (`spool_waiting`) or that it refused (`spool_rejected`), how long the check that has
+  waited longest has been due (`schedule_lag_ns`), and bad groups (`group_problems`).
+- **The status list and the live stream** also give each monitor's group, tags and last 30 outcomes.
+- **`GET /api/v1/me`** gives the role of the caller.
+- **README:** a new front page, a start in five minutes, and a tour with pictures. Its example
+  monitors are well-known public services (`examples/public-services.yaml`). `make screenshots`
+  takes the pictures from a running netwatch.
+
+### Changed
+
+- **Import deletes.** A row with `delete: true` now deletes the monitor or the group. 0.1.0 skipped
+  such a row, so look at old import files before you use them again. A preview gives the same
+  results as the import, and changes nothing.
+- **`netwatch import` prints a line for each row.** For the answer in JSON, add `--json`.
+- **The CLI prints errors as plain text on standard error,** not as JSON on standard output. The
+  exit codes are the same.
+- **Add, edit and import use the same rules.** They refuse a timeout longer than the interval, a TCP
+  target with no host or no port, an HTTP target that is not a URL, and an unknown group.
+- **API errors are always JSON,** with the right code. A wrong method gets 405, an unknown path or
+  monitor 404, and a time, window or bucket kind that the API cannot read 400: before, it was
+  ignored, and the answer was for another time. An empty list is `[]`, never `null`. A path with
+  a slash at its end, such as `/api/v1/monitors/ID/pause/`, gets 404.
+- **`/api/v1/ready` gives 503 while the database is down,** not only when the spool is full.
+- **The web UI asks for the token** and has a sign-out. It sends the token in a header, never in an
+  address, so a bookmark of the page with `?token=` no longer signs in.
+- **Raw checks are kept 8 days,** not 7, so that a 7-day report is complete. A longer report shows
+  the older time as unknown and gives its coverage.
+- **HTTP checks name themselves `netwatch/<version>`.** Go's default name got 403 from some sites,
+  which then counted as down.
+- **HTTP checks use the monitor's timeout.** They no longer stop each request at 10 seconds.
+- **SQLite writes each result fully to the disk** before the spool lets go of it, so that a power
+  loss does not take back stored results.
+- **The first start after the upgrade** builds an index that the hourly clean-up uses. That takes
+  about one second for two million results on a fast disk.
+- **A token's last use** is written once a minute at most, not at each request.
+
 ### Fixed
 
+- **After a database outage:** the results that waited now count. They go in by the time of each
+  check, and open and end incidents at those times. A target that is still down gives one notice,
+  with the time it went down.
+- **During a database outage:** the checks go on, with the last known monitors, groups and targets.
+- **One record that the database always refuses** no longer fills the spool. netwatch sets it aside
+  in `rejected.jsonl` in the spool directory. A database that is down, locked, read-only or out of
+  space never causes this.
+- **A full spool,** or a disk that takes no writes: a new result goes straight to the database.
+  Before, it was lost. A full spool makes room without waiting for the hourly job, and
+  `spool_degraded` clears by itself.
+- **A crash can no longer lose or double an incident or its notice.** Both are saved in the same step
+  as the result that caused them.
+- **A monitor that goes down in a pause or a maintenance window,** and is still down after it, gets
+  its incident and its notice.
+- **Slack, Discord, Telegram, ntfy and email notices** give the time of the event.
+- **Availability reports** leave out every past pause and maintenance window, not only the latest
+  one. They cover their whole window: before, a report read only the newest 10,000 checks, about 28
+  hours at a 10 s interval. A monitor that was already down counts as down from the first moment.
+  Time after now is unknown, and so are the first failures of a new monitor, until they reach the
+  failure threshold.
+- **A bad group in the database** (a cycle of parents, or a missing parent) no longer stops every
+  monitor. netwatch ignores the bad link, keeps every check running, and logs the problem once.
+- **When every worker is busy,** the check that has waited longest goes first. Before, the same
+  monitors could wait forever.
+- **The public status page** shows each state with its own mark and word. A monitor that is unknown,
+  stale or paused no longer has a green dot. When the database fails, the page says that it is not
+  available, not that it does not exist.
+- **A failure of the database** gives 500. Before, a good token got 401 and a write got 400, as if
+  the user were wrong.
+- **A live stream ends when its token is revoked,** no longer holds up a stop of the daemon for 5
+  seconds, and tells nginx not to buffer it.
+- **`netwatch add`, `check` and `import`** wait for a spread check or a large import to end. They
+  stopped after 15 seconds and reported a failure; an import then had stored only some of its rows.
+- **The CLI refuses to follow a redirect of a write.** Before, a write to an address that redirects
+  could look done when nothing had changed.
+- **A failed add** leaves nothing behind in the database, and neither does a result that arrives
+  after its monitor was deleted.
+- **SQLite:** the busy timeout and the sync setting hold on every connection, not only the first.
+- **SQLite:** a data directory with a `?` in its name works. 0.1.0 cut the path at the `?` and kept
+  the database there, for example in `/data/what` for the directory `/data/what?x`. Move that file to
+  `netwatch.db` in the data directory before the upgrade, or netwatch starts with an empty database.
+- **PostgreSQL:** a NUL byte or bad UTF-8 in the answer of a target no longer makes the database
+  refuse the result.
+- **The spool directory is safer:** a second daemon on the same data directory refuses to start (on
+  Linux), and a disk error while the spool opens no longer cuts results from it.
+- **The Unix socket** has mode 0660 from its first moment.
+- **The daemon closes a connection** that does not send its request headers within 10 seconds.
+- **The log** names a database that cannot be read once, not five times a second.
 - **Docs:** the table in `docs/PARITY.md` has one column, a row for each operation, so GitHub
   shows it whole. Two rows were wrong there: "Pause / resume" had its values in the wrong
   columns, and "Buckets" lost its default time.

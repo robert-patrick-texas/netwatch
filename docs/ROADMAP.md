@@ -4,7 +4,8 @@ What is next, what is not done yet, and what is done.
 
 ## Next
 
-- [ ] Publish 0.1.0: the tag and the GitHub release, with the files from `make dist`.
+- [ ] Publish the next release: `VERSION`, the tag and the GitHub release, with the files from
+  `make dist`.
 
 ## Not done yet
 
@@ -16,39 +17,70 @@ What is next, what is not done yet, and what is done.
   before DNS, as Go's resolver does.
 - [ ] SSH checks that log in, with a host-key policy. The SSH check wants `SSH-` as the first
   line, where RFC 4253 allows other lines before it.
-- [ ] Set a check's timeout (`timeout_ns`) from the API, the CLI and import.
-- [ ] The HTTP check uses the proxy environment variables, and stops each request at 10 s.
+- [ ] The HTTP check uses the proxy environment variables.
+- [ ] Only the ICMP check uses a monitor's `ip_family`. The other checks store it and take any
+  address.
 
 ### Scheduling and availability
 
-- [ ] Keep the history of pause and maintenance windows. Availability now excludes only the
-  latest maintenance window, and the whole report window while a monitor is paused.
-- [ ] Fair turns when the worker pool is full: the order of the list decides who waits.
-- [ ] A bad group tree in the database stops every monitor and logs an error 5 times a second.
-- [ ] Export the scheduler's lag (`ScheduleLagNs`) beside missed work.
-- [ ] Availability segments take O(n·m) time over up to 10,000 observations.
+- [ ] Availability reports longer than 7 days. Raw checks are kept 8 days, and older time is
+  unknown. A stored total of up, down, unknown and excluded time for each hour, written before
+  the raw checks go, would give 30-day and yearly reports.
+- [ ] A history of the interval and the thresholds. A report reads old checks with the settings
+  of now, so a shorter interval turns old time unknown, and a longer one can hide an old gap.
+- [ ] A spread check holds a worker for most of its interval. With as many spread monitors as
+  workers (64 by default), other checks wait.
+- [ ] The missed work of a check that waits for a worker counts only when that check starts. A
+  check-now, a pause or a restart that comes first loses it.
+- [ ] The scheduler reads all monitors and groups from the database five times a second. With
+  1,000 monitors on SQLite the idle daemon uses about 3% of one CPU core. Measure again
+  (`BenchmarkTick`) before a much larger number of monitors.
 
 ### Storage
 
-- [ ] Replayed observations change the alert state.
-- [ ] Spool segment files: replay and reclaim hold the uncommitted tail in memory, up to the
-  capacity, and reclaim holds the lock while it rewrites.
-- [ ] A rule for a frame that the database always refuses: today it blocks the checkpoint.
-- [ ] A collector incident for an unclean restart (the daemon logs the bytes cut).
-- [ ] `degraded` clears without a restart once the spool has room again.
-- [ ] An index on `finished_at` for the hourly purge.
-- [ ] SQLite settings (busy timeout, synchronous) on every connection.
+- [ ] Spool segment files. A reclaim copies all the results that wait, new results wait for that
+  copy, and the disk needs room for it. That is slow for a spool of gigabytes. The index of the
+  waiting results takes about 200 bytes of memory for each.
+- [ ] Results go into the database one at a time. SQLite took about 300 a second on a server's
+  shared disk, so a backlog of 100,000 results takes 5 to 6 minutes.
+- [ ] While a full spool drains after a long outage, a monitor with older results that wait can
+  lose its new ones, until half of the log is stored. A new result is also lost when the spool
+  takes nothing and the database is down too.
+- [ ] One refused record holds the newer results of its monitor, and so its notices, for 10
+  minutes. A restart starts that time again.
+- [ ] A record whose error always names a fault of the database, such as a damaged page, is never
+  set aside. It holds its monitor and the checkpoint until the database is repaired.
+- [ ] A daemon that starts while the database is down exits, and does not wait for it.
+- [ ] Two daemons on one database. The lock on the spool stops a second daemon with the same
+  spool, on Linux only. Nothing stops two daemons with their own spools on one PostgreSQL database.
+- [ ] Resolved incidents, and notices that were delivered or given up, are never purged.
+- [ ] A power loss during a sync is not tested.
 
 ### API and clients
 
-- [ ] Edit and delete monitors and groups.
 - [ ] Show dead-lettered notifications to an operator.
+- [ ] Notification channels in the CLI and the web UI: only the API sets them up.
+- [ ] Tokens, status pages and import in the web UI. In the CLI: incidents, and lists of the tokens
+  and the status pages. `status-page create` takes monitor IDs only, not names or a group.
 - [ ] The CLI over HTTPS with a self-signed certificate (a CA file).
-- [ ] TUI: add, history, maintenance and groups.
-- [ ] Refuse a bad `from`, `to` or `window`; send JSON errors as JSON; send empty lists as
-  `[]`; refuse methods other than GET and POST on `/api/v1/groups`.
-- [ ] Create the socket with a mode of 0660 from the start, not after a chmod.
-- [ ] Heatmaps and SLA tier views beyond the waffle strip.
+- [ ] TUI: add, edit, history, maintenance and groups.
+- [ ] Import that changes a monitor or a group that exists: such a row is skipped now. Group rows
+  take no tags. An import is not one transaction: one that is stopped keeps the rows it has
+  stored, and a second run adds the rest.
+- [ ] While the database holds a bad group, which only a direct change of the database can make,
+  every change of a group is refused unless it repairs one.
+- [ ] Live updates that send only what changed. Each open browser reads the whole status list
+  every 2 seconds: about 54 ms for 1,000 monitors on SQLite, and 89 KB for 200 monitors.
+- [ ] A latency bucket of an hour or more. The 30-day chart reads up to 2,880 buckets, again each
+  minute while the page is open.
+- [ ] The web UI keeps its token in localStorage, which every page of the same host name can read
+  (`docs/TLS.md`).
+- [ ] The web UI does not show `spool_waiting` or `database_down`.
+- [ ] The public status page is a plain dark list, with no light theme, no groups and no time of
+  the last check.
+- [ ] `netwatch add` waits for the first check. For a spread monitor that takes most of an
+  interval, up to 15 minutes.
+- [ ] Heatmaps and SLA tier views beyond the strip of the last 30 checks.
 
 ### Releases
 
@@ -71,3 +103,8 @@ What is next, what is not done yet, and what is done.
 - [x] **Adopted** (2026-12-20): Go 1.27, the newest dependencies, `make check`.
 - [x] **The review before 0.1.0** (2026-12-20): tests for every package, and the fixes in
   `CHANGELOG.md`.
+- [x] **0.1.0 published** (2026-12-21).
+- [x] **Edit, delete, and collection you can trust in an outage** (2026-12-29): edit and delete in
+  every client but the TUI, a new web UI, availability from the full history of pauses, results of
+  an outage that count, fair turns for the checks, JSON errors, and one SQL layer for SQLite and
+  PostgreSQL. The list is in `CHANGELOG.md`.
