@@ -39,6 +39,7 @@ type fullStore interface {
 	SetClock(c clock.Clock)
 	MergeRollup(ctx context.Context, b domain.LatencyBucket) error
 	Compact15m(ctx context.Context, id domain.MonitorID, t time.Time) error
+	GetStatusPageBySlug(ctx context.Context, slug string) (domain.StatusPage, error)
 	DB() *sql.DB
 }
 

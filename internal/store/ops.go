@@ -182,10 +182,6 @@ branding=excluded.branding, incident_note=excluded.incident_note, monitor_ids=ex
 	})
 }
 
-func (s *sqlStore) GetStatusPageBySlug(ctx context.Context, slug string) (domain.StatusPage, error) {
-	return scanPage(s.c.row(ctx, `SELECT `+pageCols+` FROM status_pages WHERE slug=?`, slug))
-}
-
 func listStatusPages(ctx context.Context, c conn) ([]domain.StatusPage, error) {
 	return list(ctx, c, scanPage, `SELECT `+pageCols+` FROM status_pages ORDER BY slug COLLATE "C"`)
 }

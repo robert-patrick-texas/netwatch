@@ -46,6 +46,10 @@ func (s *sqlStore) Compact15m(ctx context.Context, id domain.MonitorID, t time.T
 	return s.compact15m(ctx, id, t)
 }
 
+func (s *sqlStore) GetStatusPageBySlug(ctx context.Context, slug string) (domain.StatusPage, error) {
+	return scanPage(s.c.row(ctx, `SELECT `+pageCols+` FROM status_pages WHERE slug=?`, slug))
+}
+
 // SetLimit changes the limit of a transaction for one test.
 func SetLimit(t *testing.T, d time.Duration) {
 	old := limit

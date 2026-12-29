@@ -32,7 +32,7 @@ type Service struct {
 	// read and checked must still hold when it writes.
 	mu sync.Mutex
 
-	recent recentStatus
+	recent recentRead
 }
 
 func (s *Service) now() time.Time {
@@ -156,40 +156,68 @@ func (s *Service) ListStatus(ctx context.Context) ([]StatusRow, error) {
 	return rows, nil
 }
 
-// statusAge is how old the rows of RecentStatus can be. The live stream sends
-// them every 2 seconds.
-const statusAge = time.Second
+// recentAge is how old the rows of RecentStatus and a public page can be. The
+// live stream sends its rows every 2 seconds.
+const recentAge = time.Second
 
-// recentStatus holds the last answer of ListStatus.
-type recentStatus struct {
+// recentRead is the last answer for the readers that can be many: the live streams,
+// and the public pages, which anyone can load. All of them together cause one
+// read of the database a second at most, or they would hold up the checks.
+type recentRead struct {
 	changes atomic.Int64 // counts the calls of StatusChanged
 
 	mu   sync.Mutex // one read at a time
 	seen int64      // changes, at the start of the read
 	at   time.Time
-	rows []StatusRow
+	last snapshot
 	err  error
 }
 
-// RecentStatus is ListStatus for the readers that can be many: the live streams,
-// and the public pages, which anyone can load. All of them together cause one
-// read of the database a second at most. Nobody may change the rows.
-func (s *Service) RecentStatus(ctx context.Context) ([]StatusRow, error) {
+// snapshot is never changed once it is made: its readers share it.
+type snapshot struct {
+	rows  []StatusRow
+	byID  map[domain.MonitorID]StatusRow
+	pages []domain.StatusPage
+}
+
+func (s *Service) readSnapshot(ctx context.Context) (snapshot, error) {
+	pages, err := s.Store.ListStatusPages(ctx)
+	if err != nil {
+		return snapshot{}, err
+	}
+	rows, err := s.ListStatus(ctx)
+	if err != nil {
+		return snapshot{}, err
+	}
+	byID := make(map[domain.MonitorID]StatusRow, len(rows))
+	for _, r := range rows {
+		byID[r.MonitorID] = r
+	}
+	return snapshot{rows, byID, pages}, nil
+}
+
+func (s *Service) snapshot(ctx context.Context) (snapshot, error) {
 	c := &s.recent
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if n := c.changes.Load(); c.at.IsZero() || c.seen != n || time.Since(c.at) >= statusAge {
+	if n := c.changes.Load(); c.at.IsZero() || c.seen != n || time.Since(c.at) >= recentAge {
 		// The answer is for the others too, so it does not end with this reader.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		c.rows, c.err = s.ListStatus(ctx)
+		c.last, c.err = s.readSnapshot(ctx)
 		c.seen, c.at = n, time.Now()
 	}
-	return c.rows, c.err
+	return c.last, c.err
 }
 
-// StatusChanged makes the next RecentStatus read the database. Else a user could
-// see the state from before a change just made.
+// RecentStatus is ListStatus for the live streams. Nobody may change the rows.
+func (s *Service) RecentStatus(ctx context.Context) ([]StatusRow, error) {
+	last, err := s.snapshot(ctx)
+	return last.rows, err
+}
+
+// StatusChanged makes the next reader read the database. Else a user could see
+// the state from before a change just made.
 func (s *Service) StatusChanged() { s.recent.changes.Add(1) }
 
 // checksBefore is how many checks Availability first reads before a report's

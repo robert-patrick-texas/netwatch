@@ -421,6 +421,7 @@ func TestTokensAndStatusPages(t *testing.T) {
 	if err := svc.DeleteStatusPage(ctx, sp.ID); err != nil {
 		t.Fatal(err)
 	}
+	svc.StatusChanged() // the API does this after each write
 	if _, err := svc.PublicStatusPage(ctx, "ops"); err == nil {
 		t.Fatal("deleted page still served")
 	}

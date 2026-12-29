@@ -101,7 +101,6 @@ type Store interface {
 
 	// Status pages.
 	UpsertStatusPage(ctx context.Context, sp domain.StatusPage) error
-	GetStatusPageBySlug(ctx context.Context, slug string) (domain.StatusPage, error)
 	ListStatusPages(ctx context.Context) ([]domain.StatusPage, error)
 	DeleteStatusPage(ctx context.Context, id string) error
 }

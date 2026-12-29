@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"time"
 
@@ -302,26 +303,21 @@ func (s *Service) DeleteStatusPage(ctx context.Context, id string) error {
 // PublicStatusPage returns a redacted public view. A page that is not public is
 // store.ErrNotFound, the same as a page that does not exist.
 func (s *Service) PublicStatusPage(ctx context.Context, slug string) (domain.StatusPagePublic, error) {
-	sp, err := s.Store.GetStatusPageBySlug(ctx, strings.Trim(strings.ToLower(slug), "/"))
+	last, err := s.snapshot(ctx)
 	if err != nil {
 		return domain.StatusPagePublic{}, err
 	}
-	if !sp.Public {
+	slug = strings.Trim(strings.ToLower(slug), "/")
+	i := slices.IndexFunc(last.pages, func(sp domain.StatusPage) bool { return sp.Slug == slug && sp.Public })
+	if i < 0 {
 		return domain.StatusPagePublic{}, store.ErrNotFound
 	}
-	rows, err := s.RecentStatus(ctx)
-	if err != nil {
-		return domain.StatusPagePublic{}, err
-	}
-	byID := map[domain.MonitorID]StatusRow{}
-	for _, r := range rows {
-		byID[r.MonitorID] = r
-	}
+	sp := last.pages[i]
 	out := domain.StatusPagePublic{
 		Slug: sp.Slug, Title: sp.Title, Branding: sp.Branding, IncidentNote: sp.IncidentNote,
 	}
 	for _, id := range sp.MonitorIDs {
-		r, ok := byID[id]
+		r, ok := last.byID[id]
 		if !ok {
 			continue
 		}
