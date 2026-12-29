@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-29
 
 Edit and delete, a new web UI, and results that survive a database outage in full. An upgrade
 from 0.1.0 keeps all data. Read "Changed" first if you have scripts that use the CLI or the API.
@@ -86,6 +86,7 @@ from 0.1.0 keeps all data. Read "Changed" first if you have scripts that use the
 - **PostgreSQL:** netwatch uses 10 connections at most, and the locks of a daemon that is gone end
   after 60 seconds. A start that finds the locks of another session waits for up to 90 seconds, and
   then says so.
+- **Dependencies:** the newest release of every module.
 
 ### Fixed
 
@@ -156,7 +157,9 @@ from 0.1.0 keeps all data. Read "Changed" first if you have scripts that use the
 - **The daemon stops at once.** It no longer waits for the timeout of a check, for a notification
   channel, or for a PostgreSQL lock at its start.
 - **The log** names a database that cannot be read once, not five times a second.
-- **The released files** no longer hold folder names of the computer that built them.
+- **The released files** no longer hold folder names of the computer that built them. The files of
+  0.1.0 were built again from the same source on 2026-12-29 for the same reason, so their checksums
+  changed.
 - **Docs:** the table in `docs/PARITY.md` has one column, a row for each operation, so GitHub
   shows it whole. Two rows were wrong there: "Pause / resume" had its values in the wrong
   columns, and "Buckets" lost its default time.

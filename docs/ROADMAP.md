@@ -4,8 +4,7 @@ What is next, what is not done yet, and what is done.
 
 ## Next
 
-- [ ] Publish the next release: `VERSION`, the tag and the GitHub release, with the files from
-  `make dist`.
+Nothing is decided. The candidates are below, with SNMP checks and ICMP over IPv6 first.
 
 ## Not done yet
 
@@ -124,3 +123,4 @@ What is next, what is not done yet, and what is done.
   every client but the TUI, a new web UI, availability from the full history of pauses, results of
   an outage that count, fair turns for the checks, JSON errors, and one SQL layer for SQLite and
   PostgreSQL. The list is in `CHANGELOG.md`.
+- [x] **0.2.0 published** (2026-12-29).
