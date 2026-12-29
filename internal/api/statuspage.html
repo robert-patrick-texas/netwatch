@@ -1,0 +1,31 @@
+{{- /* A state that has no mark of its own counts as unknown, so it never looks healthy. */ -}}
+{{define "mark"}}
+{{- if eq . "healthy"}}<span class="ok">●</span>
+{{- else if eq . "degraded"}}<span class="deg">◐</span>
+{{- else if eq . "down"}}<span class="down">■</span>
+{{- else if eq . "stale"}}<span>◇</span>
+{{- else}}<span>○</span>
+{{- end}}{{end -}}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}}</title>
+<style>
+body{font-family:system-ui;background:#0b1220;color:#e8eefc;margin:2rem}
+h1{font-size:1.6rem}
+.m{padding:.5rem 0;border-bottom:1px solid #243047}
+.m span{color:#9fb0d0}
+.m .ok{color:#3dd68c}
+.m .deg{color:#ffd166}
+.m .down{color:#ff6b6b}
+</style>
+</head>
+<body>
+<h1>{{.Title}}</h1>
+{{with .Branding}}<p>{{.}}</p>
+{{end}}{{with .IncidentNote}}<p><em>{{.}}</em></p>
+{{end}}{{range .Monitors}}<div class="m">{{template "mark" .State}} {{.Name}}: {{.State}}</div>
+{{end}}</body>
+</html>

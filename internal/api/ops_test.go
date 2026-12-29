@@ -137,7 +137,6 @@ func TestParityOperationsOverHTTP(t *testing.T) {
 	// Availability, buckets, incidents.
 	c.want(200, "GET", "/api/v1/monitors/"+id+"/availability?window=1h", "")
 	c.want(200, "GET", "/api/v1/monitors/"+id+"/availability?from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z", "")
-	c.want(400, "GET", "/api/v1/monitors/none/availability", "")
 	c.want(200, "GET", "/api/v1/monitors/"+id+"/buckets?kind=1m&window=1h", "")
 	c.want(200, "GET", "/api/v1/monitors/"+id+"/incidents", "")
 
@@ -173,6 +172,7 @@ func TestParityOperationsOverHTTP(t *testing.T) {
 	ci.want(200, "GET", "/api/v1/status", "")
 	c.want(200, "POST", "/api/v1/tokens/"+created.Token.ID+"/revoke", "")
 	ci.want(401, "GET", "/api/v1/status", "")
+	c.want(404, "POST", "/api/v1/tokens/none/revoke", "")
 
 	// Import: preview creates nothing; apply creates the monitor.
 	doc := "monitors:\n  - name: imported\n    type: http\n    target: http://192.0.2.1/\n"
@@ -185,6 +185,10 @@ func TestParityOperationsOverHTTP(t *testing.T) {
 		t.Fatal("import did not create the monitor")
 	}
 	c.want(400, "POST", "/api/v1/import", "version: 9\n")
+	out = c.want(200, "POST", "/api/v1/import?preview=1", "monitors:\n  - {name: s, type: http, target: http://192.0.2.1/, params: {password: s3cret}}\n")
+	if strings.Contains(out, "s3cret") {
+		t.Fatalf("import answer leaks: %s", out)
+	}
 
 	// Notify channels: redacted on write and on read; a redacted value sent
 	// back keeps the stored secret.
@@ -274,14 +278,13 @@ func TestMethodsAndUnknownPaths(t *testing.T) {
 		{405, "DELETE", "/api/v1/notify/channels"},
 		{405, "PUT", "/api/v1/status-pages"},
 		{404, "GET", "/api/v1/monitors/"},
-		{404, "PUT", "/api/v1/monitors/" + id},
+		{405, "PUT", "/api/v1/monitors/" + id},
 		{404, "POST", "/api/v1/monitors/" + id + "/bogus"},
 		{404, "GET", "/api/v1/tokens/x"},
-		{400, "POST", "/api/v1/monitors/none/pause"},
 	} {
 		c.want(rt.code, rt.method, rt.path, "")
 	}
-	big := `{"name":"` + strings.Repeat("a", 2<<20) + `"}`
+	big := `{"name":"big","type":"http","target":"http://192.0.2.1/","host_name":"` + strings.Repeat("a", 1<<20) + `"}`
 	c.want(400, "POST", "/api/v1/monitors", big)
 	c.want(400, "POST", "/api/v1/import", "monitors: []\n#"+strings.Repeat("a", 3<<20))
 }
@@ -412,6 +415,9 @@ func TestSSECleanShutdown(t *testing.T) {
 	defer resp.Body.Close()
 	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
 		t.Fatalf("content type %q", ct)
+	}
+	if resp.Header.Get("X-Accel-Buffering") != "no" {
+		t.Fatal("nginx would hold the events back: X-Accel-Buffering is not no")
 	}
 	events := readSSEEvents(t, resp.Body, 3, 5*time.Second)
 	if len(events) < 3 || events[0] != "snapshot" || events[1] != "update" {

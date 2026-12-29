@@ -8,7 +8,11 @@ import (
 	"netwatch/internal/buildinfo"
 )
 
-func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
+func (s *Server) health(w http.ResponseWriter, r *http.Request) error {
+	return writeJSON(w, 200, s.Svc.Health(r.Context()))
+}
+
+func (s *Server) ready(w http.ResponseWriter, r *http.Request) error {
 	h := s.Svc.Health(r.Context())
 	ready := true
 	if full, _ := h["spool_full"].(bool); full {
@@ -18,7 +22,7 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 	if !ready {
 		status = 503
 	}
-	writeJSON(w, status, map[string]any{
+	return writeJSON(w, status, map[string]any{
 		"ready":          ready,
 		"ok":             ready,
 		"spool_full":     h["spool_full"],
@@ -27,7 +31,7 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+func (s *Server) metrics(w http.ResponseWriter, r *http.Request) error {
 	h := s.Svc.Health(r.Context())
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)
@@ -50,6 +54,7 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "netwatch_go_sys_bytes %d\n", ms.Sys)
 	fmt.Fprintf(w, "# HELP go_goroutines Number of goroutines.\n# TYPE go_goroutines gauge\n")
 	fmt.Fprintf(w, "go_goroutines %d\n", runtime.NumGoroutine())
+	return nil
 }
 
 func bool01(v any) string {

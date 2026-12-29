@@ -70,6 +70,26 @@ func TestLoopbackBootstrapUntilFirstToken(t *testing.T) {
 	}
 }
 
+// TestStoreFailureIsNotARefusal checks that a request gets a 500, not a 401, when
+// the tokens cannot be read. The socket peer needs no token, so it still gets in.
+func TestStoreFailureIsNotARefusal(t *testing.T) {
+	a, st := newAuther(t, false)
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if code, role := probe(a, loopbackReq("/api/v1/status")); code != 500 || role != "" {
+		t.Errorf("loopback: code=%d role=%q", code, role)
+	}
+	r := loopbackReq("/api/v1/status")
+	r.Header.Set("Authorization", "Bearer nw_x")
+	if code, role := probe(a, r); code != 500 || role != "" {
+		t.Errorf("token: code=%d role=%q", code, role)
+	}
+	if code, role := probe(a, r.WithContext(auth.WithPeerCred(r.Context()))); code != 204 || role != domain.RoleAdmin {
+		t.Errorf("socket peer: code=%d role=%q", code, role)
+	}
+}
+
 func TestBootstrapRefusals(t *testing.T) {
 	cases := []struct {
 		name string
@@ -257,21 +277,7 @@ func TestPublicPath(t *testing.T) {
 	}
 }
 
-func TestRequireAndLoopbackAddr(t *testing.T) {
-	r := httptest.NewRequest(http.MethodGet, "/", nil)
-	rec := httptest.NewRecorder()
-	if auth.Require(rec, r, domain.Role.CanRead) || rec.Code != 403 {
-		t.Fatalf("no role: want 403, got %d", rec.Code)
-	}
-	a, _ := newAuther(t, false)
-	var ok bool
-	h := a.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ok = auth.Require(w, r, domain.Role.CanAdmin)
-	}))
-	h.ServeHTTP(httptest.NewRecorder(), loopbackReq("/api/v1/tokens"))
-	if !ok {
-		t.Fatal("bootstrap admin should pass Require(CanAdmin)")
-	}
+func TestIsLoopbackAddr(t *testing.T) {
 	for addr, want := range map[string]bool{"127.0.0.1:19850": true, "[::1]:1": true, "::1": true,
 		"0.0.0.0:19850": false, "192.0.2.1:80": false, "localhost:1": false} {
 		if got := auth.IsLoopbackAddr(addr); got != want {

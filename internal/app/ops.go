@@ -11,6 +11,7 @@ import (
 	"netwatch/internal/config"
 	"netwatch/internal/domain"
 	"netwatch/internal/notify"
+	"netwatch/internal/store"
 )
 
 func (s *Service) Auther() *auth.Auther {
@@ -216,14 +217,15 @@ func (s *Service) DeleteStatusPage(ctx context.Context, id string) error {
 	return s.Store.DeleteStatusPage(ctx, id)
 }
 
-// PublicStatusPage returns a redacted public view; errors if not public.
+// PublicStatusPage returns a redacted public view. A page that is not public is
+// store.ErrNotFound, the same as a page that does not exist.
 func (s *Service) PublicStatusPage(ctx context.Context, slug string) (domain.StatusPagePublic, error) {
 	sp, err := s.Store.GetStatusPageBySlug(ctx, strings.Trim(strings.ToLower(slug), "/"))
 	if err != nil {
 		return domain.StatusPagePublic{}, err
 	}
 	if !sp.Public {
-		return domain.StatusPagePublic{}, fmt.Errorf("not found")
+		return domain.StatusPagePublic{}, store.ErrNotFound
 	}
 	rows, err := s.ListStatus(ctx)
 	if err != nil {
@@ -240,6 +242,9 @@ func (s *Service) PublicStatusPage(ctx context.Context, slug string) (domain.Sta
 		r, ok := byID[id]
 		if !ok {
 			continue
+		}
+		if r.Paused {
+			r.State = domain.StateUnknown // no check runs, so the last state proves nothing
 		}
 		out.Monitors = append(out.Monitors, domain.StatusPageMonitor{
 			Name: r.Name, State: r.State,

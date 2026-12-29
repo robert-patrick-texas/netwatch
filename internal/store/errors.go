@@ -1,6 +1,9 @@
 package store
 
-import "errors"
+import (
+	"database/sql"
+	"errors"
+)
 
 // Errors that callers test with errors.Is. Both backends return them.
 var (
@@ -12,3 +15,9 @@ var (
 	// ErrGroupInUse means that a group still holds monitors or groups.
 	ErrGroupInUse = errors.New("the group still holds monitors or groups")
 )
+
+// IsNotFound reports that the store has no such row. Some reads still return
+// database/sql's own error for that.
+func IsNotFound(err error) bool {
+	return errors.Is(err, ErrNotFound) || errors.Is(err, sql.ErrNoRows)
+}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"netwatch/internal/domain"
+	"netwatch/internal/store"
 )
 
 // TokenStore persists and looks up API tokens.
@@ -106,30 +107,41 @@ func (a *Auther) Middleware(next http.Handler) http.Handler {
 			return
 		}
 
-		role, tokenID, ok := a.authenticate(r)
-		if !ok {
+		role, tokenID, err := a.authenticate(r)
+		if role == "" {
 			// Same-UID Unix socket peer is always local admin (no default passwords).
-			if HasPeerCred(r.Context()) {
-				ctx := context.WithValue(r.Context(), roleKey, domain.RoleAdmin)
-				ctx = context.WithValue(ctx, peerLocalKey, true)
-				next.ServeHTTP(w, r.WithContext(ctx))
+			local := HasPeerCred(r.Context())
+			if !local && err == nil {
+				// Loopback HTTP: allow full access only if no active tokens (bootstrap).
+				local, err = a.allowLoopbackTrust(r)
+			}
+			if !local {
+				refuse(w, err)
 				return
 			}
-			// Loopback HTTP: allow full access only if no active tokens (bootstrap).
-			if a.allowLoopbackTrust(r) {
-				ctx := context.WithValue(r.Context(), roleKey, domain.RoleAdmin)
-				ctx = context.WithValue(ctx, peerLocalKey, true)
-				next.ServeHTTP(w, r.WithContext(ctx))
-				return
-			}
-			w.Header().Set("WWW-Authenticate", `Bearer realm="netwatch"`)
-			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+			ctx := context.WithValue(r.Context(), roleKey, domain.RoleAdmin)
+			ctx = context.WithValue(ctx, peerLocalKey, true)
+			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
 		ctx := context.WithValue(r.Context(), roleKey, role)
 		ctx = context.WithValue(ctx, tokenIDKey, tokenID)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// refuse answers a request that has no role: 401, or 500 when err says that the
+// tokens could not be read. The caller is unknown, so the answer gives no cause.
+func refuse(w http.ResponseWriter, err error) {
+	code, body := http.StatusUnauthorized, `{"error":"unauthorized"}`
+	if err != nil {
+		code, body = http.StatusInternalServerError, `{"error":"the daemon cannot read its tokens"}`
+	} else {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="netwatch"`)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_, _ = w.Write([]byte(body + "\n"))
 }
 
 // PublicPath reports whether path needs no token: public status pages,
@@ -147,9 +159,12 @@ func PublicPath(path string) bool {
 // EventSource cannot set an Authorization header.
 const eventsPath = "/api/v1/events"
 
-func (a *Auther) authenticate(r *http.Request) (domain.Role, string, bool) {
+// authenticate returns the role and the ID of the request's token. The role is
+// empty when the token is missing, unknown or revoked. An error means that the
+// store could not tell.
+func (a *Auther) authenticate(r *http.Request) (domain.Role, string, error) {
 	if a.Store == nil {
-		return "", "", false
+		return "", "", nil
 	}
 	h := r.Header.Get("Authorization")
 	if h == "" && r.URL.Path == eventsPath {
@@ -158,34 +173,37 @@ func (a *Auther) authenticate(r *http.Request) (domain.Role, string, bool) {
 		}
 	}
 	if !strings.HasPrefix(strings.ToLower(h), "bearer ") {
-		return "", "", false
+		return "", "", nil
 	}
 	secret := strings.TrimSpace(h[7:])
 	if secret == "" {
-		return "", "", false
+		return "", "", nil
 	}
 	tok, err := a.Store.GetTokenByHash(r.Context(), HashSecret(secret))
-	if err != nil || tok.RevokedAt != nil {
-		return "", "", false
+	switch {
+	case store.IsNotFound(err), err == nil && tok.RevokedAt != nil:
+		return "", "", nil
+	case err != nil:
+		return "", "", err
 	}
 	_ = a.Store.TouchToken(r.Context(), tok.ID, time.Now().UTC())
-	return tok.Role, tok.ID, true
+	return tok.Role, tok.ID, nil
 }
 
-func (a *Auther) allowLoopbackTrust(r *http.Request) bool {
+func (a *Auther) allowLoopbackTrust(r *http.Request) (bool, error) {
 	if a.RequireAuth || a.Store == nil {
-		return false
+		return false, nil
 	}
 	// A request that came through a proxy is not a local user, even when the
 	// proxy runs on this host.
 	if r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("Forwarded") != "" ||
 		r.Header.Get("X-Real-Ip") != "" {
-		return false
+		return false, nil
 	}
 	// The Host header must name loopback too. This stops DNS rebinding: a web
 	// page whose own name resolves to 127.0.0.1 still sends its own name.
 	if !loopbackHost(r.Host) {
-		return false
+		return false, nil
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -193,19 +211,19 @@ func (a *Auther) allowLoopbackTrust(r *http.Request) bool {
 	}
 	ip := net.ParseIP(host)
 	if ip == nil || !ip.IsLoopback() {
-		return false
+		return false, nil
 	}
 	// If any token exists, require auth even on loopback (except unix peer path sets peerLocal).
 	tokens, err := a.Store.ListTokens(r.Context())
 	if err != nil {
-		return false
+		return false, err
 	}
 	for _, t := range tokens {
 		if t.RevokedAt == nil {
-			return false
+			return false, nil
 		}
 	}
-	return true // bootstrap: no active tokens
+	return true, nil // bootstrap: no active tokens
 }
 
 // loopbackHost reports whether a Host header names this machine by a
@@ -228,16 +246,6 @@ func RoleFrom(ctx context.Context) domain.Role {
 		return v
 	}
 	return ""
-}
-
-// Require returns false and writes 403 if role lacks capability.
-func Require(w http.ResponseWriter, r *http.Request, need func(domain.Role) bool) bool {
-	role := RoleFrom(r.Context())
-	if !need(role) {
-		http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
-		return false
-	}
-	return true
 }
 
 // IsLoopbackAddr reports whether addr is loopback (for bind warnings).

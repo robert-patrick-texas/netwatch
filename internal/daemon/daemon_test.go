@@ -399,3 +399,67 @@ func TestDocumentedCommandLinesParse(t *testing.T) {
 		}
 	}
 }
+
+// TestRunEndsStreams checks that an open live stream ends when the daemon stops.
+func TestRunEndsStreams(t *testing.T) {
+	a, logs, stop := startDaemon(t, "--data-dir", t.TempDir(), "--http", "127.0.0.1:0")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	unix := unixClient(a.sock)
+	unix.Timeout = 0
+	streams := map[string]io.Reader{}
+	for url, c := range map[string]*http.Client{
+		"http://" + a.http + "/api/v1/events": {},
+		"http://netwatch.sock/api/v1/events":  unix,
+	} {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: %d", url, resp.StatusCode)
+		}
+		streams[url] = resp.Body
+	}
+	if code := stop(); code != 0 {
+		t.Fatalf("exit %d: %s", code, logs)
+	}
+	for url, body := range streams {
+		if _, err := io.Copy(io.Discard, body); err != nil {
+			t.Errorf("%s was still open after the stop: %v", url, err)
+		}
+	}
+}
+
+// TestRunDropsUnfinishedHeaders checks that a client that never ends its request
+// headers loses its connection, on TCP and on the socket.
+func TestRunDropsUnfinishedHeaders(t *testing.T) {
+	old := readHeaderTimeout
+	readHeaderTimeout = 50 * time.Millisecond
+	a, _, stop := startDaemon(t, "--data-dir", t.TempDir(), "--http", "127.0.0.1:0")
+	t.Cleanup(func() {
+		stop()
+		readHeaderTimeout = old
+	})
+	for network, addr := range map[string]string{"tcp": a.http, "unix": a.sock} {
+		c, err := net.Dial(network, addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		if err := c.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(c, "GET / HTTP/1.1\r\nHost: localhost\r\n"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.Copy(io.Discard, c); err != nil {
+			t.Errorf("%s: the connection stayed open: %v", network, err)
+		}
+	}
+}

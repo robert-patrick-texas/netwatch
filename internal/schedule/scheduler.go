@@ -2,6 +2,7 @@ package schedule
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"log/slog"
@@ -16,6 +17,9 @@ import (
 	"netwatch/internal/spool"
 	"netwatch/internal/store"
 )
+
+// ErrRunning means that a check of the monitor is in progress.
+var ErrRunning = errors.New("already running")
 
 // Metrics are bounded-cardinality scheduler signals.
 type Metrics struct {
@@ -239,7 +243,7 @@ func (s *Scheduler) RunOnce(ctx context.Context, id domain.MonitorID) (domain.Ob
 	s.mu.Lock()
 	if s.running[id] {
 		s.mu.Unlock()
-		return domain.Observation{}, fmt.Errorf("monitor %s already running", id)
+		return domain.Observation{}, fmt.Errorf("monitor %s %w", id, ErrRunning)
 	}
 	s.running[id] = true
 	s.lastSlot[id] = currentSlot(id, s.Clock.Now(), ev.Interval)

@@ -76,6 +76,10 @@ func newFlagSet(errOut io.Writer) (*flag.FlagSet, *options) {
 	return fs, o
 }
 
+// readHeaderTimeout is how long a client may take to send its request headers.
+// Without a limit, a client that never finishes them holds a connection for good.
+var readHeaderTimeout = 10 * time.Second
+
 // listening, when set, is called once both listeners are open. Tests use it.
 var listening func(httpAddr, sock string)
 
@@ -191,13 +195,14 @@ func run(parent context.Context, args []string, errOut io.Writer) int {
 		notify.NewSlack(), notify.NewDiscord(), notify.NewTelegram(),
 	)
 
-	handler := http.Handler(api.New(svc).Handler())
+	apiSrv := api.New(svc)
+	handler := apiSrv.Handler()
 	if len(nets) > 0 {
 		handler = (&proxytrust.Trust{Nets: nets}).Middleware(handler)
 		log.Info("trusted proxies enabled", "cidrs", o.trustedProxies)
 	}
 
-	httpSrv := &http.Server{Addr: o.httpAddr, Handler: handler}
+	httpSrv := &http.Server{Addr: o.httpAddr, Handler: handler, ReadHeaderTimeout: readHeaderTimeout}
 	tlsMode := "off"
 	var tlsCfg *tls.Config
 
@@ -271,7 +276,8 @@ func run(parent context.Context, args []string, errOut io.Writer) int {
 		return 1
 	}
 	unixSrv := &http.Server{
-		Handler: handler,
+		Handler:           handler,
+		ReadHeaderTimeout: readHeaderTimeout,
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			if auth.SameUser(c) {
 				return auth.WithPeerCred(ctx)
@@ -344,6 +350,7 @@ func run(parent context.Context, args []string, errOut io.Writer) int {
 	// the spool. The deferred closes of the spool and store run last.
 	shutdownCtx, c := context.WithTimeout(context.Background(), 5*time.Second)
 	defer c()
+	apiSrv.EndStreams() // Shutdown waits for open requests, and a stream has no end of its own
 	_ = httpSrv.Shutdown(shutdownCtx)
 	_ = unixSrv.Shutdown(shutdownCtx)
 	cancel()

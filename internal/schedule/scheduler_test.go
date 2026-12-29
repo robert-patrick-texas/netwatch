@@ -453,8 +453,8 @@ func TestRunOnceRefusesOverlap(t *testing.T) {
 		done <- err
 	}()
 	<-p.started
-	if _, err := s.RunOnce(ctx, "m1"); err == nil {
-		t.Fatal("second RunOnce must fail while the first runs")
+	if _, err := s.RunOnce(ctx, "m1"); !errors.Is(err, ErrRunning) {
+		t.Fatalf("second RunOnce while the first runs: want ErrRunning, got %v", err)
 	}
 	close(p.block)
 	if err := <-done; err != nil {
