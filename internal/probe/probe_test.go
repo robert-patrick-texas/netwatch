@@ -21,6 +21,7 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
+	"netwatch/internal/buildinfo"
 	"netwatch/internal/domain"
 )
 
@@ -153,6 +154,41 @@ func TestHTTPStatusAndRequestShape(t *testing.T) {
 	defer mu.Unlock()
 	if got.method != "POST" || got.body != "ping" || got.ctype != "text/plain" || got.header != "k1" || got.auth != "Bearer t1" {
 		t.Fatalf("server saw %+v", got)
+	}
+}
+
+// TestHTTPUserAgent: a check names itself netwatch, since some sites refuse Go's
+// default name. The header parameter can set another name, for its own host only.
+func TestHTTPUserAgent(t *testing.T) {
+	seen := make(chan string, 1)
+	other := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		seen <- r.UserAgent()
+	}))
+	defer other.Close()
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/away" {
+			http.Redirect(w, r, other.URL, http.StatusFound)
+			return
+		}
+		seen <- r.UserAgent()
+	}))
+	defer first.Close()
+	own := "netwatch/" + buildinfo.Version
+	for _, tc := range []struct{ name, path, header, want string }{
+		{"default", "/", "", own},
+		{"set by the monitor", "/", "User-Agent: probe-1", "probe-1"},
+		{"set, then sent to another host", "/away", "User-Agent: probe-1", own},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := domain.MonitorSpec{Target: first.URL + tc.path, Params: map[string]string{"header": tc.header}}
+			obs, err := NewHTTPProbe().Check(ctxTimeout(t, 2*time.Second), spec)
+			if err != nil || obs.Outcome != domain.OutcomeOK {
+				t.Fatalf("obs = %+v, err = %v", obs, err)
+			}
+			if got := <-seen; got != tc.want {
+				t.Fatalf("User-Agent = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

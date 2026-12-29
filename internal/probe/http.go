@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"netwatch/internal/buildinfo"
 	"netwatch/internal/domain"
 	"netwatch/internal/netutil"
 )
@@ -31,6 +32,10 @@ func NewHTTPProbe() *HTTPProbe {
 	return &HTTPProbe{Client: &http.Client{CheckRedirect: checkRedirect}}
 }
 
+// userAgent names netwatch to the target. Some sites refuse Go's default name
+// with 403, and a site that is up would then count as down.
+func userAgent() string { return buildinfo.Name + "/" + buildinfo.Version }
+
 // checkRedirect follows at most 5 redirects. On a redirect to another host
 // (or port) it drops the credentials: Authorization, Cookie and the monitor's
 // custom header, which may hold an API key.
@@ -43,6 +48,9 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 		req.Header.Del("Cookie")
 		if name, ok := req.Context().Value(headerKey{}).(string); ok && name != "" {
 			req.Header.Del(name)
+			if req.Header.Get("User-Agent") == "" { // the custom header was the name itself
+				req.Header.Set("User-Agent", userAgent())
+			}
 		}
 	}
 	return nil
@@ -74,6 +82,7 @@ func (p *HTTPProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.
 		obs.ElapsedNs = time.Since(startMono).Nanoseconds()
 		return obs, nil
 	}
+	req.Header.Set("User-Agent", userAgent())
 	if h := spec.Params["header"]; h != "" {
 		// format: Name:Value
 		if i := strings.IndexByte(h, ':'); i > 0 {
