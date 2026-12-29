@@ -43,7 +43,9 @@ anything, so a crash between two stages gives the result again and does no harm.
 - **The results wait in the spool.** The daemon tries the oldest ones at its start,
   and then every 10 seconds.
 - **The results of a monitor stay in order.** A new result waits behind the older
-  ones of its monitor. A check-now call then gets a 503 that says so.
+  ones of its monitor.
+- **Check now gets an error.** It is a 500 while the database cannot be read, and no
+  check runs. It is a 503 when the check ran and its result waits in the spool.
 - **Health and readiness say so.** `database_down` is true in `/api/v1/health`,
   `netwatch_database_down` is 1 in `/metrics`, and `/api/v1/ready` gives 503.
 - **A fault that hits some monitors only,** such as a locked row, holds only their

@@ -22,12 +22,12 @@ and for outage triage.
 └────────────────────────────────────────────────────────────────┘
           ▲                               ▲
    netwatch CLI                      netwatch tui
- (Unix socket or HTTP)                   (HTTP)
+ (Unix socket or HTTP)            (Unix socket or HTTP)
 ```
 
 - **The daemon owns** scheduling, durable writes, authorization and the configuration.
 - **The clients are thin.** The CLI calls the daemon's API over the Unix socket
-  (`NETWATCH_SOCK`) or HTTP (`NETWATCH_URL`). The TUI uses HTTP.
+  (`NETWATCH_SOCK`) or HTTP (`NETWATCH_URL`). The TUI does the same.
 - **Context:** every probe and database call takes a `context.Context`. A pause lets a
   check in progress end. A shutdown cuts a spread check short, and drops the result of a single
   check in progress. A check's deadline is the smaller of its interval
@@ -168,7 +168,7 @@ func (s *Spool) SetAside(obs domain.Observation, reason error, at time.Time) err
 | Unix socket | local operator | file mode 0660; a peer with the daemon's user ID is admin (`SO_PEERCRED`) |
 | HTTP API | remote | loopback by default; tokens with roles; `--require-auth`; TLS modes (`docs/TLS.md`); all public pages and live streams share one read of the database a second |
 | Probe traffic | untrusted targets | timeouts; no credentials or custom headers sent to another host, or in clear text, on a redirect; what a target sends is cut and cleaned |
-| Import | operator | checked, with a preview |
+| Import | admin | checked, with a preview |
 | Spool and database files | daemon user | the owner and the group only (0640), in a directory of mode 0750 |
 
 ## Stages and decisions

@@ -7,7 +7,7 @@ needs, and a route with no access test fails the tests.
 | Operation · CLI · Web UI · TUI · HTTP API · Notes |
 |---|
 | **List status** · **CLI:** `status` · **Web UI:** live SSE + table · **TUI:** yes<br>**HTTP API:** `GET /api/v1/status` (or `GET /api/v1/monitors`)<br>**Notes:** TUI: `/` filters by name or target. Each row has the monitor's `group`, its `tags` with those of its groups, and `recent`: the outcomes of its last 30 checks, oldest first. `not_run` is a check that netwatch itself could not run: it says nothing about the target |
-| **Add monitor** · **CLI:** `add` · **Web UI:** form · **TUI:** —<br>**HTTP API:** `POST /api/v1/monitors`<br>**Notes:** types: http/icmp/tcp/tls/dns/ssh; `interval` and `timeout` in nanoseconds. What is left out gets its default |
+| **Add monitor** · **CLI:** `add` · **Web UI:** form · **TUI:** —<br>**HTTP API:** `POST /api/v1/monitors`<br>**Notes:** types: http/icmp/tcp/tls/dns/ssh; `interval` and `timeout` in nanoseconds. What is left out gets its default. The answer names some fields otherwise: `interval_ns`, `timeout_ns` and `primary_group_id`. `/config` gives the names that `PATCH` takes |
 | **Show settings** · **CLI:** `show` · **Web UI:** monitor page · **TUI:** —<br>**HTTP API:** `GET /api/v1/monitors/:id/config`<br>**Notes:** `interval` 0 is the group's, `timeout` 0 is the default; secrets read `***` |
 | **Edit monitor** · **CLI:** `edit` · **Web UI:** form · **TUI:** —<br>**HTTP API:** `PATCH /api/v1/monitors/:id`<br>**Notes:** only the fields sent change, from the next check on. `params` replaces every parameter, and `***` keeps the stored value; the CLI changes only the parameters given. The type cannot change. When the target moves to another server, the secrets must be entered again: see "Secrets" |
 | **Delete monitor** · **CLI:** `delete --yes` · **Web UI:** yes · **TUI:** —<br>**HTTP API:** `DELETE /api/v1/monitors/:id`<br>**Notes:** its history, incidents and waiting notifications go too, and no channel is told. Without `--yes`, the CLI says what would go and exits with 2 |
@@ -18,7 +18,7 @@ needs, and a route with no access test fails the tests.
 | **Availability** · **CLI:** `avail` · **Web UI:** monitor page · **TUI:** —<br>**HTTP API:** `GET /api/v1/monitors/:id/availability`<br>**Notes:** `?window=24h` or `?from=&to=` (RFC 3339); default 24h. It covers the last 7 days in full; older time is unknown (`docs/MEASUREMENT.md`) |
 | **Buckets** · **CLI:** `buckets` · **Web UI:** latency chart · **TUI:** —<br>**HTTP API:** `GET /api/v1/monitors/:id/buckets`<br>**Notes:** `?kind=1m\|15m`; `?window=` or `?from=&to=`; default the last 2h |
 | **Incidents** · **CLI:** — · **Web UI:** monitor page · **TUI:** —<br>**HTTP API:** `GET /api/v1/monitors/:id/incidents`<br>**Notes:** the last 50 |
-| **Groups** · **CLI:** `group list`, `group add` · **Web UI:** page and form · **TUI:** —<br>**HTTP API:** `GET/POST /api/v1/groups`<br>**Notes:** `interval` is text, such as `"30s"`; `""` takes the parent's |
+| **Groups** · **CLI:** `group list`, `group add` · **Web UI:** page and form · **TUI:** —<br>**HTTP API:** `GET/POST /api/v1/groups`<br>**Notes:** send `interval` as text, such as `"30s"`; `""` takes the parent's. The answer has `interval_ns`, a number of nanoseconds, in its place |
 | **Edit group** · **CLI:** `group edit` · **Web UI:** form · **TUI:** —<br>**HTTP API:** `PATCH /api/v1/groups/:id`<br>**Notes:** only the fields sent change; `parent_id` `""` makes it a top group. The root group keeps its name and has no parent |
 | **Delete group** · **CLI:** `group delete` · **Web UI:** yes · **TUI:** —<br>**HTTP API:** `DELETE /api/v1/groups/:id`<br>**Notes:** 409 while it holds a monitor or a group, and for the root group |
 | **Tokens** · **CLI:** `token create` · **Web UI:** — · **TUI:** —<br>**HTTP API:** `GET/POST /api/v1/tokens`, `POST /api/v1/tokens/:id/revoke`<br>**Notes:** Admin; secret once |
@@ -40,7 +40,8 @@ Add, edit and import use the same rules, so a value that one refuses, all refuse
   below the timeout of a monitor that takes it.
 - **Target:** an `http` target is an http or https URL with no user name or password in it, and a
   `tcp` target has a host and a port.
-- **`spread_n`, `fail_threshold`, `recover_threshold`:** from 1 to 1000. 0 is the default.
+- **`spread_n`, `fail_threshold`, `recover_threshold`:** from 1 to 1000. 0 is the default. The
+  web form fills in the default as a number, and takes no 0.
 - **`ip_family`:** `any`, `ipv4` or `ipv6`.
 - **Tags:** no tag holds a comma. Empty and repeated tags are dropped.
 - **Names, targets and tags** hold no control character.
@@ -84,8 +85,9 @@ row, the row is an error and nothing goes: delete the right one by its ID.
   maintenance.
 - **admin:** also tokens, import, notify channel writes and status page writes.
 
-A browser write from another site gets 403. The daemon reads `Sec-Fetch-Site`. A browser that does
-not send it, as over plain HTTP, sends `Origin`, which must have the host and port of `Host`.
+A write that a browser sends for a page at another address gets 403, also when that page is on the
+same domain (`Sec-Fetch-Site` is `cross-site` or `same-site`). A browser that does not send
+`Sec-Fetch-Site`, as over plain HTTP, sends `Origin`, which must have the host and port of `Host`.
 
 ## Errors and lists
 
@@ -95,7 +97,7 @@ An error is JSON, `{"error": "..."}`, with one of these codes:
 |---|---|
 | 400 | The request is wrong: a body, a time, a window or a value that the API cannot take. A `PATCH` with a field that the API does not know is wrong too |
 | 401 | No token, or a token that does not work |
-| 403 | The role is too low, or the write came from another site |
+| 403 | The role is too low, or a browser sent the write for a page at another address |
 | 404 | No such path, monitor, group, token or public status page |
 | 405 | The path has no such method; `Allow` names the ones it has |
 | 409 | A check of this monitor is already running, or the group to delete is in use or is the root group |

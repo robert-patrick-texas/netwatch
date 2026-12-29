@@ -30,7 +30,7 @@ Upgrade: `netwatch update --check-only` then `sudo netwatch update --apply` (ato
 ## Debian package
 
 ```bash
-./scripts/package-deb.sh   # needs nfpm for a real .deb; otherwise ships a layout tarball
+./scripts/package-deb.sh   # the .deb needs nfpm or Docker; the tarball is always built
 sudo dpkg -i dist/netwatch_*.deb
 sudo systemctl enable --now netwatch
 sudo -u netwatch NETWATCH_SOCK=/var/lib/netwatch/netwatch.sock netwatch token create --name admin --role admin
@@ -39,9 +39,9 @@ sudo -u netwatch NETWATCH_SOCK=/var/lib/netwatch/netwatch.sock netwatch token cr
 The package creates the `netwatch` user and `/var/lib/netwatch`, and puts the unit in
 `/usr/lib/systemd/system`. The version comes from `$VERSION`, else the `VERSION` file.
 
-Without nfpm, the script writes `dist/netwatch-<version>-linux-amd64.tgz`. It holds only
-the binary, the unit and the example, owned by root. It does not create the user or the
-data directory, so do that first:
+Without nfpm and Docker, there is no `.deb`: install from the tarball,
+`dist/netwatch-<version>-linux-amd64.tgz`. It holds only the binary, the unit and the example,
+owned by root. It does not create the user or the data directory, so do that first:
 
 ```bash
 sudo useradd --system --home-dir /var/lib/netwatch --shell /usr/sbin/nologin netwatch || true
