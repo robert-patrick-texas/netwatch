@@ -3,7 +3,6 @@ package schedule
 import (
 	"cmp"
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"maps"
@@ -34,8 +33,8 @@ const (
 	maxFailures = 3
 )
 
-// errWaits means that the result is in the spool, and not yet in the store.
-var errWaits = errors.New("the result is in the spool: the database is down, or older results go first")
+// ErrWaits means that the result is safe in the spool, and not yet in the store.
+var ErrWaits = errors.New("the result waits in the spool: the database has not taken it yet")
 
 // persist puts a new result in the spool and records it. It returns an error
 // when the result is not in the store. Then it waits in the spool for Replay,
@@ -52,17 +51,21 @@ func (s *Scheduler) persist(ctx context.Context, obs domain.Observation) error {
 	if obs.ID == "" {
 		obs.ID = domain.ObservationID(domain.NewID())
 	}
-	_, err := s.Spool.Accept(ctx, obs)
-	if err != nil {
-		s.Log.Error("the spool takes no result", "err", err)
+	_, spoolErr := s.Spool.Accept(ctx, obs)
+	if spoolErr != nil {
+		s.Log.Error("the spool takes no result", "err", spoolErr)
 	}
-	switch {
-	case wait && err != nil:
-		return fmt.Errorf("the result is lost: %w", err)
-	case wait:
-		return errWaits
+	var storeErr error
+	if !wait {
+		storeErr = s.record(ctx, obs, false)
+		if storeErr == nil || errors.Is(storeErr, store.ErrNoMonitor) {
+			return storeErr
+		}
 	}
-	return s.record(ctx, obs, false)
+	if spoolErr != nil {
+		return fmt.Errorf("the result is lost: %w", errors.Join(spoolErr, storeErr))
+	}
+	return ErrWaits // the log has the reason
 }
 
 // record moves one result from the spool to the store: the one step for a new
@@ -78,7 +81,7 @@ func (s *Scheduler) record(ctx context.Context, obs domain.Observation, waited b
 	obs.Message = strings.ToValidUTF8(strings.ReplaceAll(obs.Message, "\x00", ""), "\uFFFD")
 	isNew := false
 	m, err := s.Store.GetMonitor(ctx, obs.MonitorID)
-	if errors.Is(err, sql.ErrNoRows) {
+	if store.IsNotFound(err) {
 		err = store.ErrNoMonitor
 	}
 	if err == nil {

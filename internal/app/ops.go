@@ -2,8 +2,6 @@ package app
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -50,7 +48,7 @@ func (s *Service) RevokeToken(ctx context.Context, id string) error {
 func (s *Service) HandleStateChange(ctx context.Context, st store.Store, m domain.Monitor, c domain.StateChange) error {
 	inc, err := st.FindOpenIncident(ctx, m.ID)
 	open := err == nil
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err != nil && !store.IsNotFound(err) {
 		return err
 	}
 	event := "open"
@@ -179,13 +177,6 @@ func (s *Service) DrainOutbox(ctx context.Context, reg *notify.Registry) error {
 	return nil
 }
 
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
 func (s *Service) UpsertNotifyChannel(ctx context.Context, ch domain.NotifyChannel) (domain.NotifyChannel, error) {
 	var old domain.NotifyChannel
 	if ch.ID == "" {
@@ -233,7 +224,7 @@ func (s *Service) UpsertStatusPage(ctx context.Context, sp domain.StatusPage) (d
 	if err == nil && old.ID != sp.ID {
 		return sp, domain.Invalidf("another status page has the slug %q", sp.Slug)
 	}
-	now := time.Now().UTC()
+	now := s.now()
 	if sp.ID == "" {
 		sp.ID = string(domain.NewID())
 		sp.CreatedAt = now
@@ -294,5 +285,5 @@ func (s *Service) ListIncidents(ctx context.Context, id domain.MonitorID, limit 
 }
 
 func (s *Service) ExpireMaintenance(ctx context.Context) ([]domain.MonitorID, error) {
-	return s.Store.ClearExpiredMaintenance(ctx, time.Now().UTC())
+	return s.Store.ClearExpiredMaintenance(ctx, s.now())
 }

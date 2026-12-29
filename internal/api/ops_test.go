@@ -1,9 +1,12 @@
 package api_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"database/sql/driver"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -420,5 +423,68 @@ func TestSSECleanShutdown(t *testing.T) {
 	case <-returned:
 	case <-time.After(5 * time.Second):
 		t.Fatal("SSE handler still running after the client left")
+	}
+}
+
+// TestRevokedTokenEndsItsStream keeps a stream open while its token is revoked.
+func TestRevokedTokenEndsItsStream(t *testing.T) {
+	srv, _, st := setupAPI(t)
+	srv.SSEInterval = 10 * time.Millisecond
+	tok, secret, err := (&auth.Auther{Store: st}).CreateToken(t.Context(), "v", domain.RoleViewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := httptest.NewServer(srv.Handler())
+	t.Cleanup(hs.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", hs.URL+"/api/v1/events", nil)
+	req.Header.Set("Authorization", "Bearer "+secret)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body := bufio.NewReader(resp.Body)
+	for line := ""; line != "event: update\n"; {
+		if line, err = body.ReadString('\n'); err != nil {
+			t.Fatalf("no update from a stream with a good token: %v", err)
+		}
+	}
+	if err := st.RevokeToken(t.Context(), tok.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(io.Discard, body); err != nil {
+		t.Fatalf("the stream did not end after its token was revoked: %v", err)
+	}
+}
+
+// brokenStore can be read, but takes no results.
+type brokenStore struct{ store.Store }
+
+func (brokenStore) InTx(context.Context, func(store.Store) error) error { return driver.ErrBadConn }
+
+// TestDatabaseDown checks what an outside monitor sees of it: not ready, while
+// the daemon itself goes on.
+func TestDatabaseDown(t *testing.T) {
+	c, _, svc, st := adminClient(t)
+	target := httptest.NewServer(http.NotFoundHandler())
+	defer target.Close()
+	m, err := svc.AddMonitor(t.Context(), app.AddMonitorRequest{Name: "m", Type: domain.CheckHTTP, Target: target.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Scheduler.Store = brokenStore{st}
+	if out := c.want(503, "POST", "/api/v1/monitors/"+string(m.ID)+"/check", ""); !strings.Contains(out, "waits in the spool") {
+		t.Errorf("check now: %s", out)
+	}
+	if out := c.want(503, "GET", "/api/v1/ready", ""); !strings.Contains(out, `"ready":false`) || !strings.Contains(out, `"database_down":true`) {
+		t.Errorf("ready: %s", out)
+	}
+	if out := c.want(200, "GET", "/api/v1/health", ""); !strings.Contains(out, `"ok":true`) || !strings.Contains(out, `"database_down":true`) {
+		t.Errorf("health: %s", out)
+	}
+	if out := c.want(200, "GET", "/metrics", ""); !strings.Contains(out, "netwatch_database_down 1\n") {
+		t.Errorf("metrics: %s", out)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"netwatch/internal/app"
 	"netwatch/internal/auth"
 	"netwatch/internal/domain"
+	"netwatch/internal/schedule"
 	"netwatch/internal/store"
 )
 
@@ -113,13 +114,12 @@ func TestErrorCodes(t *testing.T) {
 		code int
 	}{
 		{boom, 500},
-		{api.BadRequest(boom), 400},
 		{fmt.Errorf("group g: %w", store.ErrNotFound), 404},
-		{api.BadRequest(fmt.Errorf("group g: %w", store.ErrNotFound)), 404},
 		{domain.Invalidf("bad name"), 400},
 		{fmt.Errorf("monitor m: %w", store.ErrNoMonitor), 404},
 		{fmt.Errorf("group g: %w", store.ErrGroupInUse), 409},
 		{app.ErrRootGroup, 409},
+		{fmt.Errorf("monitor m: %w", schedule.ErrWaits), 503},
 	} {
 		rec := httptest.NewRecorder()
 		api.WriteError(rec, e.err)

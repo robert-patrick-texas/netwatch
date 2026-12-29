@@ -30,8 +30,6 @@ type ctxKey int
 
 const (
 	roleKey ctxKey = iota
-	tokenIDKey
-	peerLocalKey
 	peerCredOKKey
 )
 
@@ -98,35 +96,40 @@ func (a *Auther) CreateToken(ctx context.Context, name string, role domain.Role)
 }
 
 // Middleware enforces auth for /api/ except the public paths (see PublicPath).
-// With no Store, only a same-user Unix socket peer gets in.
 func (a *Auther) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if PublicPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
-
-		role, tokenID, err := a.authenticate(r)
+		role, err := a.Role(r)
 		if role == "" {
-			// Same-UID Unix socket peer is always local admin (no default passwords).
-			local := HasPeerCred(r.Context())
-			if !local && err == nil {
-				// Loopback HTTP: allow full access only if no active tokens (bootstrap).
-				local, err = a.allowLoopbackTrust(r)
-			}
-			if !local {
-				refuse(w, err)
-				return
-			}
-			ctx := context.WithValue(r.Context(), roleKey, domain.RoleAdmin)
-			ctx = context.WithValue(ctx, peerLocalKey, true)
-			next.ServeHTTP(w, r.WithContext(ctx))
+			refuse(w, err)
 			return
 		}
-		ctx := context.WithValue(r.Context(), roleKey, role)
-		ctx = context.WithValue(ctx, tokenIDKey, tokenID)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), roleKey, role)))
 	})
+}
+
+// Role returns the role of the caller now, or "" when it has none. An error
+// means that the store could not tell. With no Store, only a same-user Unix
+// socket peer has a role.
+func (a *Auther) Role(r *http.Request) (domain.Role, error) {
+	role, err := a.tokenRole(r)
+	switch {
+	case role != "":
+		return role, nil
+	case HasPeerCred(r.Context()):
+		// Same-UID Unix socket peer is always local admin (no default passwords).
+		return domain.RoleAdmin, nil
+	case err != nil:
+		return "", err
+	}
+	// Loopback HTTP: allow full access only if no active tokens (bootstrap).
+	if local, err := a.allowLoopbackTrust(r); !local {
+		return "", err
+	}
+	return domain.RoleAdmin, nil
 }
 
 // refuse answers a request that has no role: 401, or 500 when err says that the
@@ -158,12 +161,15 @@ func PublicPath(path string) bool {
 // EventSource cannot set an Authorization header.
 const eventsPath = "/api/v1/events"
 
-// authenticate returns the role and the ID of the request's token. The role is
-// empty when the token is missing, unknown or revoked. An error means that the
-// store could not tell.
-func (a *Auther) authenticate(r *http.Request) (domain.Role, string, error) {
+// touchEvery limits how often a token's last use is written: the web UI makes a
+// request every few seconds, and each write is a sync of the disk.
+const touchEvery = time.Minute
+
+// tokenRole returns the role of the request's token. It is empty when the token
+// is missing, unknown or revoked. An error means that the store could not tell.
+func (a *Auther) tokenRole(r *http.Request) (domain.Role, error) {
 	if a.Store == nil {
-		return "", "", nil
+		return "", nil
 	}
 	h := r.Header.Get("Authorization")
 	if h == "" && r.URL.Path == eventsPath {
@@ -172,21 +178,23 @@ func (a *Auther) authenticate(r *http.Request) (domain.Role, string, error) {
 		}
 	}
 	if !strings.HasPrefix(strings.ToLower(h), "bearer ") {
-		return "", "", nil
+		return "", nil
 	}
 	secret := strings.TrimSpace(h[7:])
 	if secret == "" {
-		return "", "", nil
+		return "", nil
 	}
 	tok, err := a.Store.GetTokenByHash(r.Context(), HashSecret(secret))
 	switch {
 	case store.IsNotFound(err), err == nil && tok.RevokedAt != nil:
-		return "", "", nil
+		return "", nil
 	case err != nil:
-		return "", "", err
+		return "", err
 	}
-	_ = a.Store.TouchToken(r.Context(), tok.ID, time.Now().UTC())
-	return tok.Role, tok.ID, nil
+	if now := time.Now().UTC(); tok.LastUsed == nil || now.Sub(*tok.LastUsed) >= touchEvery {
+		_ = a.Store.TouchToken(r.Context(), tok.ID, now)
+	}
+	return tok.Role, nil
 }
 
 func (a *Auther) allowLoopbackTrust(r *http.Request) (bool, error) {
@@ -212,7 +220,7 @@ func (a *Auther) allowLoopbackTrust(r *http.Request) (bool, error) {
 	if ip == nil || !ip.IsLoopback() {
 		return false, nil
 	}
-	// If any token exists, require auth even on loopback (except unix peer path sets peerLocal).
+	// If any token exists, require auth even on loopback.
 	tokens, err := a.Store.ListTokens(r.Context())
 	if err != nil {
 		return false, err

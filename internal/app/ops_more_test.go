@@ -417,3 +417,86 @@ func TestEnqueueErrorReported(t *testing.T) {
 		t.Fatalf("a failed enqueue must be reported, got %v", err)
 	}
 }
+
+// noMonitors takes a host and an endpoint, and fails at the monitor.
+type noMonitors struct{ store.Store }
+
+func (s noMonitors) InTx(ctx context.Context, fn func(store.Store) error) error {
+	return s.Store.InTx(ctx, func(tx store.Store) error { return fn(noMonitors{tx}) })
+}
+
+func (noMonitors) UpsertMonitor(context.Context, domain.Monitor) error {
+	return errors.New("disk full")
+}
+
+func TestFailedAddLeavesNothing(t *testing.T) {
+	svc, st := setupSvc(t)
+	svc.Store = noMonitors{st}
+	if _, err := svc.AddMonitor(t.Context(), app.AddMonitorRequest{Name: "m", Type: domain.CheckTCP, Target: "192.0.2.1:22"}); err == nil {
+		t.Fatal("the add did not fail")
+	}
+	hosts, err := st.ListHosts(t.Context())
+	eps, err2 := st.ListEndpoints(t.Context())
+	if err != nil || err2 != nil || len(hosts) != 0 || len(eps) != 0 {
+		t.Fatalf("left behind: hosts %v (%v), endpoints %v (%v)", hosts, err, eps, err2)
+	}
+}
+
+// noPurge fails to delete old rows, as a read-only database does.
+type noPurge struct{ store.Store }
+
+func (noPurge) PurgeRetention(context.Context, time.Time) error { return errors.New("read-only") }
+
+func TestRetentionMakesRoomInTheSpoolFirst(t *testing.T) {
+	svc, st := setupSvc(t)
+	hs, _, _ := hookServer(t, 200)
+	m, err := svc.AddMonitor(t.Context(), app.AddMonitorRequest{Name: "m", Type: domain.CheckHTTP, Target: hs.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CheckNow(t.Context(), m.ID); err != nil {
+		t.Fatal(err)
+	}
+	before := svc.Spool.Size()
+	svc.Store = noPurge{st}
+	if err := svc.RunRetention(t.Context()); err == nil || svc.Spool.Size() >= before {
+		t.Fatalf("err = %v, spool %d bytes, was %d: want the error, and room", err, svc.Spool.Size(), before)
+	}
+}
+
+// TestServiceUsesItsClock runs the timed work on a clock that is years off.
+func TestServiceUsesItsClock(t *testing.T) {
+	svc, st := setupSvc(t)
+	clk := clock.NewFake(time.Date(2031, 1, 1, 0, 0, 0, 0, time.UTC))
+	svc.Clock, st.Clock = clk, clk
+	ctx := t.Context()
+	m := monitor(t, svc, "web")
+	if err := svc.SetMaintenance(ctx, m.ID, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := svc.ListStatus(ctx); err != nil || !rows[0].Maintenance {
+		t.Fatalf("in the window: %+v %v", rows, err)
+	}
+	if ids, err := svc.ExpireMaintenance(ctx); err != nil || len(ids) != 0 {
+		t.Fatalf("expired in the window: %v %v", ids, err)
+	}
+	clk.Advance(61 * time.Minute)
+	if rows, err := svc.ListStatus(ctx); err != nil || rows[0].Maintenance {
+		t.Fatalf("after the window: %+v %v", rows, err)
+	}
+	if ids, err := svc.ExpireMaintenance(ctx); err != nil || len(ids) != 1 {
+		t.Fatalf("not expired after the window: %v %v", ids, err)
+	}
+
+	for _, age := range []time.Duration{domain.RawRetention - time.Hour, domain.RawRetention + time.Hour} {
+		if err := st.ApplyObservation(ctx, domain.Observation{ID: domain.ObservationID(age.String()), MonitorID: m.ID, FinishedAt: clk.Now().Add(-age), Outcome: domain.OutcomeOK}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := svc.RunRetention(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if obs, err := svc.History(ctx, m.ID, 10); err != nil || len(obs) != 1 {
+		t.Fatalf("after the purge: %+v %v, want the newer result only", obs, err)
+	}
+}

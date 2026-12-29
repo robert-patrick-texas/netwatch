@@ -23,7 +23,6 @@ import (
 	"netwatch/internal/auth"
 	"netwatch/internal/buildinfo"
 	"netwatch/internal/clock"
-	"netwatch/internal/notify"
 	"netwatch/internal/probe"
 	"netwatch/internal/proxytrust"
 	"netwatch/internal/schedule"
@@ -168,11 +167,6 @@ func run(parent context.Context, args []string, errOut io.Writer) int {
 	svc := &app.Service{Store: st, Spool: sp, Scheduler: sched, RequireAuth: o.requireAuth}
 	sched.OnStateChange = svc.HandleStateChange
 
-	notifyReg := notify.NewRegistry(
-		notify.NewWebhook(), notify.NewNtfy(), notify.NewSMTP(),
-		notify.NewSlack(), notify.NewDiscord(), notify.NewTelegram(),
-	)
-
 	apiSrv := api.New(svc)
 	handler := apiSrv.Handler()
 	if len(nets) > 0 {
@@ -291,7 +285,7 @@ func run(parent context.Context, args []string, errOut io.Writer) int {
 				} else if len(ids) > 0 {
 					log.Info("cleared expired maintenance", "count", len(ids))
 				}
-				if err := svc.DrainOutbox(context.Background(), notifyReg); err != nil {
+				if err := svc.DrainOutbox(context.Background(), apiSrv.Notifiers); err != nil {
 					log.Warn("notify drain", "err", err)
 				}
 			case <-hour.C:

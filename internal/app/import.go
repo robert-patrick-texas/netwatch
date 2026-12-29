@@ -212,7 +212,7 @@ func (im *importer) addMonitor(ctx context.Context, key string, row config.Impor
 	if req.Timeout, err = config.ParseDuration(row.Timeout); err != nil {
 		return err
 	}
-	n, err := buildMonitor(req, im.groups)
+	n, err := im.buildMonitor(req, im.groups)
 	if err != nil {
 		return err
 	}

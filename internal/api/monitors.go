@@ -1,7 +1,6 @@
 package api
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -55,7 +54,7 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, id domain.Monit
 	if v := r.URL.Query().Get("limit"); v != "" {
 		var err error
 		if limit, err = strconv.Atoi(v); err != nil || limit < 1 || limit > 1000 {
-			return badRequest(errors.New("limit must be a whole number from 1 to 1000"))
+			return domain.Invalidf("limit must be a whole number from 1 to 1000")
 		}
 	}
 	obs, err := s.Svc.History(r.Context(), id, limit)
@@ -78,7 +77,7 @@ func (s *Server) buckets(w http.ResponseWriter, r *http.Request, id domain.Monit
 		kind = domain.Bucket1m
 	case domain.Bucket1m, domain.Bucket15m:
 	default:
-		return badRequest(fmt.Errorf("kind must be %s or %s", domain.Bucket1m, domain.Bucket15m))
+		return domain.Invalidf("kind must be %s or %s", domain.Bucket1m, domain.Bucket15m)
 	}
 	from, to, err := queryWindow(r, 2*time.Hour)
 	if err != nil {

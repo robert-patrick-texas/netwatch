@@ -2,7 +2,6 @@ package schedule
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -59,8 +58,8 @@ type Scheduler struct {
 	cancel  context.CancelFunc
 	wg      sync.WaitGroup
 
-	// What the log already says, so that a tick does not say it again. Only tick uses these.
-	readFailed    bool
+	readFailed atomic.Bool // the last read of the monitors and groups failed
+	// What the log already says, so that a tick does not say it again. Only tick uses it.
 	groupProblems []string
 
 	// The last monitors, groups and endpoints that could be read. The checks go
@@ -206,15 +205,19 @@ func (s *Scheduler) readConfig(parent context.Context) ([]domain.Monitor, []doma
 	switch {
 	case err == nil:
 		s.monitors, s.groups = monitors, groups
-		if s.readFailed {
+		if s.readFailed.Load() {
 			s.Log.Info("the monitors and groups can be read again")
 		}
-	case !s.readFailed && parent.Err() == nil:
+	case !s.readFailed.Load() && parent.Err() == nil:
 		s.Log.Error("cannot read the monitors and groups; the checks go on with the last known ones", "err", err, "monitors", len(s.monitors))
 	}
-	s.readFailed = err != nil
+	s.readFailed.Store(err != nil)
 	return s.monitors, s.groups
 }
+
+// DatabaseDown reports whether the last read or write of the database failed.
+// The checks go on then, and their results wait in the spool.
+func (s *Scheduler) DatabaseDown() bool { return s.readFailed.Load() || s.storeDown.Load() }
 
 // endpoint returns the endpoint, or the last one that could be read.
 func (s *Scheduler) endpoint(ctx context.Context, id domain.EndpointID) (domain.Endpoint, error) {
@@ -228,7 +231,7 @@ func (s *Scheduler) endpoint(ctx context.Context, id domain.EndpointID) (domain.
 	defer cancel()
 	ep, err := s.Store.GetEndpoint(ctx, id)
 	if err != nil {
-		if known && !errors.Is(err, sql.ErrNoRows) {
+		if known && !store.IsNotFound(err) {
 			return last, nil
 		}
 		return ep, err

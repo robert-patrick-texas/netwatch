@@ -250,6 +250,14 @@ func caseInventory(t *testing.T, st fullStore) {
 	if groups[1].ParentID == nil || *groups[1].ParentID != "g1" || groups[1].IntervalNs != int64(30*time.Second) {
 		t.Errorf("child group = %+v", groups[1])
 	}
+	// A row that a person wrote, with only the columns it must have. An error
+	// here would stop every check.
+	must(t, st.Exec(ctx, `INSERT INTO groups(id,name) VALUES('g3','by hand')`))
+	groups, err = st.ListGroups(ctx)
+	if err != nil || len(groups) != 3 || groups[2].Name != "by hand" || groups[2].ParentID != nil || groups[2].Tags != nil {
+		t.Errorf("group written by hand: %+v, %v", groups, err)
+	}
+	must(t, st.Exec(ctx, `DELETE FROM groups WHERE id='g3'`))
 
 	until := base.In(zone).Add(2*time.Hour + 500*time.Millisecond)
 	m1 := domain.Monitor{

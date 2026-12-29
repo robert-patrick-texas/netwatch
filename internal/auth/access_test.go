@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"netwatch/internal/auth"
 	"netwatch/internal/domain"
@@ -220,6 +221,19 @@ func TestTokenSecretHashedAndTouched(t *testing.T) {
 	got, err := st.GetTokenByHash(ctx, auth.HashSecret(secret))
 	if err != nil || got.ID != tok.ID || got.LastUsed == nil {
 		t.Fatalf("last use not recorded: %+v %v", got, err)
+	}
+	// The next use in the same minute writes nothing; a later one does.
+	probe(a, r)
+	if again, err := st.GetTokenByHash(ctx, got.Hash); err != nil || !again.LastUsed.Equal(*got.LastUsed) {
+		t.Fatalf("last use written again at once: %v, then %v (%v)", got.LastUsed, again.LastUsed, err)
+	}
+	old := time.Now().UTC().Add(-2 * time.Minute)
+	if err := st.TouchToken(ctx, tok.ID, old); err != nil {
+		t.Fatal(err)
+	}
+	probe(a, r)
+	if again, err := st.GetTokenByHash(ctx, got.Hash); err != nil || !again.LastUsed.After(old.Add(time.Minute)) {
+		t.Fatalf("last use 2 minutes later not recorded: %v (%v)", again.LastUsed, err)
 	}
 	if !auth.EqualHash(got.Hash, auth.HashSecret(secret)) || auth.EqualHash(got.Hash, "x") {
 		t.Fatal("EqualHash")

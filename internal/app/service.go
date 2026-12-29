@@ -24,7 +24,7 @@ type Service struct {
 	Spool       *spool.Spool
 	Scheduler   *schedule.Scheduler
 	RequireAuth bool // force Bearer tokens even on loopback HTTP
-	// Clock drives incidents and the notification outbox. Nil means the real clock.
+	// Clock is the time for all that the service does. Nil means the real clock.
 	Clock clock.Clock
 
 	// mu lets one change of the monitors and groups run at a time: what an edit
@@ -117,7 +117,7 @@ func (s *Service) ListStatus(ctx context.Context) ([]StatusRow, error) {
 		latest[l.MonitorID] = l
 	}
 	spoolDeg := s.Spool != nil && (s.Spool.Degraded() || s.Spool.GapExposed())
-	now := time.Now().UTC()
+	now := s.now()
 	rows := make([]StatusRow, 0, len(monitors))
 	for _, m := range monitors {
 		st := stateOf[m.ID]
@@ -219,9 +219,13 @@ func (s *Service) Buckets(ctx context.Context, id domain.MonitorID, kind domain.
 	return out, nil
 }
 
-// RunRetention purges old raw/rollup data and compacts recent 1m → 15m buckets.
+// RunRetention makes room in the spool, purges old raw/rollup data and compacts
+// recent 1m → 15m buckets.
 func (s *Service) RunRetention(ctx context.Context) error {
-	now := time.Now().UTC()
+	if s.Spool != nil {
+		_ = s.Spool.Reclaim(ctx) // first: it must not wait for a database that fails
+	}
+	now := s.now()
 	if err := s.Store.PurgeRetention(ctx, now); err != nil {
 		return err
 	}
@@ -267,9 +271,6 @@ func (s *Service) RunRetention(ctx context.Context) error {
 			_ = s.Store.Compact15m(ctx, m.ID, start)
 		}
 	}
-	if s.Spool != nil {
-		_ = s.Spool.Reclaim(ctx)
-	}
 	return nil
 }
 
@@ -282,7 +283,7 @@ func (s *Service) Resume(ctx context.Context, id domain.MonitorID) error {
 }
 
 func (s *Service) SetMaintenance(ctx context.Context, id domain.MonitorID, d time.Duration) error {
-	until := time.Now().UTC().Add(d)
+	until := s.now().Add(d)
 	return s.Store.SetMaintenance(ctx, id, &until)
 }
 
@@ -318,6 +319,7 @@ func (s *Service) Health(ctx context.Context) map[string]any {
 		_, out["unclean_start"] = s.Spool.Unclean()
 	}
 	if s.Scheduler != nil {
+		out["database_down"] = s.Scheduler.DatabaseDown()
 		out["active_workers"] = s.Scheduler.Metrics.ActiveWorkers.Load()
 		out["missed_work"] = s.Scheduler.Metrics.MissedWork.Load()
 		out["schedule_lag_ns"] = s.Scheduler.Metrics.ScheduleLagNs.Load()

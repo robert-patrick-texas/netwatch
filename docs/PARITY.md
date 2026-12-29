@@ -15,20 +15,20 @@ needs, and a route with no access test fails the tests.
 | **History** · **CLI:** `history` · **Web UI:** monitor page · **TUI:** —<br>**HTTP API:** `GET /api/v1/monitors/:id`<br>**Notes:** the newest 50 observations; `?limit=` from 1 to 1000 |
 | **Pause / resume** · **CLI:** `pause`/`resume` · **Web UI:** yes · **TUI:** yes<br>**HTTP API:** `POST /api/v1/monitors/:id/pause\|resume` |
 | **Maintenance** · **CLI:** `maint` · **Web UI:** yes · **TUI:** —<br>**HTTP API:** `POST /api/v1/monitors/:id/maintenance?duration=30m`<br>**Notes:** default 1h; `?clear=1` ends it |
-| **Availability** · **CLI:** `avail` · **Web UI:** monitor page · **TUI:** —<br>**HTTP API:** `GET /api/v1/monitors/:id/availability`<br>**Notes:** `?window=24h` or `?from=&to=` (RFC 3339); default 24h |
+| **Availability** · **CLI:** `avail` · **Web UI:** monitor page · **TUI:** —<br>**HTTP API:** `GET /api/v1/monitors/:id/availability`<br>**Notes:** `?window=24h` or `?from=&to=` (RFC 3339); default 24h. It covers the last 7 days in full; older time is unknown (`docs/MEASUREMENT.md`) |
 | **Buckets** · **CLI:** `buckets` · **Web UI:** latency chart · **TUI:** —<br>**HTTP API:** `GET /api/v1/monitors/:id/buckets`<br>**Notes:** `?kind=1m\|15m`; `?window=` or `?from=&to=`; default the last 2h |
 | **Incidents** · **CLI:** — · **Web UI:** monitor page · **TUI:** —<br>**HTTP API:** `GET /api/v1/monitors/:id/incidents`<br>**Notes:** the last 50 |
 | **Groups** · **CLI:** `group list`, `group add` · **Web UI:** page and form · **TUI:** —<br>**HTTP API:** `GET/POST /api/v1/groups`<br>**Notes:** `interval` is text, such as `"30s"`; `""` takes the parent's |
 | **Edit group** · **CLI:** `group edit` · **Web UI:** form · **TUI:** —<br>**HTTP API:** `PATCH /api/v1/groups/:id`<br>**Notes:** only the fields sent change; `parent_id` `""` makes it a top group. The root group keeps its name and has no parent |
 | **Delete group** · **CLI:** `group delete` · **Web UI:** yes · **TUI:** —<br>**HTTP API:** `DELETE /api/v1/groups/:id`<br>**Notes:** 409 while it holds a monitor or a group, and for the root group |
 | **Tokens** · **CLI:** `token create` · **Web UI:** — · **TUI:** —<br>**HTTP API:** `GET/POST /api/v1/tokens`, `POST /api/v1/tokens/:id/revoke`<br>**Notes:** Admin; secret once |
-| **Import** · **CLI:** `import` · **Web UI:** — · **TUI:** —<br>**HTTP API:** `POST /api/v1/import`<br>**Notes:** YAML/JSON, at most 2 MiB; `?preview=1` gives the same results and changes nothing. See "Import" |
+| **Import** · **CLI:** `import` · **Web UI:** — · **TUI:** —<br>**HTTP API:** `POST /api/v1/import`<br>**Notes:** YAML/JSON, at most 2 MiB; `?preview=1` gives the same results and changes nothing. The CLI prints a line for each row, or the whole answer with `--json`. See "Import" |
 | **Notify channels** · **CLI:** — · **Web UI:** — · **TUI:** —<br>**HTTP API:** `GET/POST /api/v1/notify/channels`<br>**Notes:** Secrets redacted on read; POST with an `id` updates, and `***` keeps the stored secret |
 | **Status pages** · **CLI:** `status-page create` · **Web UI:** `/status/:slug` · **TUI:** —<br>**HTTP API:** `GET/POST /api/v1/status-pages`, `DELETE /api/v1/status-pages/:id`<br>**Notes:** public JSON: `GET /api/v1/public/status/:slug`; a paused monitor shows as `unknown` |
-| **Live stream** · **CLI:** — · **Web UI:** yes · **TUI:** —<br>**HTTP API:** `GET /api/v1/events` SSE<br>**Notes:** snapshot + update + stale events |
+| **Live stream** · **CLI:** — · **Web UI:** yes · **TUI:** —<br>**HTTP API:** `GET /api/v1/events` SSE<br>**Notes:** snapshot + update + stale events. It ends when its token is revoked |
 | **Who am I** · **CLI:** — · **Web UI:** the sign-in form · **TUI:** —<br>**HTTP API:** `GET /api/v1/me`<br>**Notes:** the role of the caller: `{"role":"viewer"}` |
-| **Health** · **CLI:** `health` · **Web UI:** banners and footer · **TUI:** —<br>**HTTP API:** `GET /api/v1/health` |
-| **Ready** · **CLI:** — · **Web UI:** — · **TUI:** —<br>**HTTP API:** `GET /api/v1/ready`<br>**Notes:** 503 when the spool is full |
+| **Health** · **CLI:** `health` · **Web UI:** banners and footer · **TUI:** —<br>**HTTP API:** `GET /api/v1/health`<br>**Notes:** `ok` is true while the daemon runs. `database_down`, `spool_full` and `spool_degraded` say what is wrong |
+| **Ready** · **CLI:** — · **Web UI:** — · **TUI:** —<br>**HTTP API:** `GET /api/v1/ready`<br>**Notes:** 503 when the database is down or the spool is full. The checks go on all the same |
 | **Metrics** · **CLI:** — · **Web UI:** — · **TUI:** —<br>**HTTP API:** `GET /metrics`<br>**Notes:** Prometheus text |
 
 ## Settings
@@ -87,6 +87,7 @@ An error is JSON, `{"error": "..."}`, with one of these codes:
 | 405 | The path has no such method; `Allow` names the ones it has |
 | 409 | A check of this monitor is already running, or the group to delete is in use or is the root group |
 | 500 | The daemon failed, for example because the database did not answer |
+| 503 | Check now: the check is done, but its result still waits in the spool |
 
 An empty list is `[]`, never `null`.
 

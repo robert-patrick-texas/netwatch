@@ -15,10 +15,9 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) error {
 
 func (s *Server) ready(w http.ResponseWriter, r *http.Request) error {
 	h := s.Svc.Health(r.Context())
-	ready := true
-	if full, _ := h["spool_full"].(bool); full {
-		ready = false
-	}
+	full, _ := h["spool_full"].(bool)
+	down, _ := h["database_down"].(bool)
+	ready := !full && !down
 	status := 200
 	if !ready {
 		status = 503
@@ -26,7 +25,8 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) error {
 	return writeJSON(w, status, map[string]any{
 		"ready":          ready,
 		"ok":             ready,
-		"spool_full":     h["spool_full"],
+		"database_down":  down,
+		"spool_full":     full,
 		"spool_degraded": h["spool_degraded"],
 		"version":        buildinfo.Version,
 	})
@@ -39,6 +39,8 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) error {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	fmt.Fprintf(w, "# HELP netwatch_info Build info.\n# TYPE netwatch_info gauge\n")
 	fmt.Fprintf(w, "netwatch_info{version=%q} 1\n", buildinfo.Version)
+	fmt.Fprintf(w, "# HELP netwatch_database_down The last read or write of the database failed.\n# TYPE netwatch_database_down gauge\n")
+	fmt.Fprintf(w, "netwatch_database_down %s\n", bool01(h["database_down"]))
 	fmt.Fprintf(w, "# HELP netwatch_spool_size_bytes Spool file size.\n# TYPE netwatch_spool_size_bytes gauge\n")
 	fmt.Fprintf(w, "netwatch_spool_size_bytes %v\n", h["spool_size"])
 	fmt.Fprintf(w, "# HELP netwatch_spool_full Spool at capacity.\n# TYPE netwatch_spool_full gauge\n")

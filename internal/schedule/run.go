@@ -34,6 +34,9 @@ func checkTimeout(configured, interval time.Duration) time.Duration {
 // It returns an error when the observation is not in the store.
 func (s *Scheduler) runOne(parent context.Context, m domain.Monitor, ev domain.EffectiveValue) error {
 	ep, err := s.endpoint(parent, m.EndpointID)
+	if parent.Err() != nil {
+		return errAborted // before a check starts, a shutdown stops it with no result
+	}
 	if err != nil {
 		s.Log.Error("endpoint", "err", err, "monitor", m.ID)
 		return fmt.Errorf("monitor %s endpoint: %w", m.ID, err)
@@ -78,11 +81,6 @@ func (s *Scheduler) runOne(parent context.Context, m domain.Monitor, ev domain.E
 		probeCtx, cancel = context.WithTimeout(context.WithoutCancel(parent), timeout)
 	}
 	defer cancel()
-
-	// If parent already canceled before start, skip without recording a fake timeout.
-	if parent.Err() != nil {
-		return errAborted
-	}
 
 	p, err := s.Probes.Get(spec.Type)
 	if err != nil {

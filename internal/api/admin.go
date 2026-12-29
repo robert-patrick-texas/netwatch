@@ -56,7 +56,7 @@ func (s *Server) putNotifyChannel(w http.ResponseWriter, r *http.Request) error 
 		return err
 	}
 	if _, err := s.Notifiers.Get(ch.Type); err != nil {
-		return badRequest(err)
+		return domain.Invalidf("%v", err)
 	}
 	ch.Enabled = true
 	out, err := s.Svc.UpsertNotifyChannel(r.Context(), ch)
@@ -91,11 +91,11 @@ func (s *Server) deleteStatusPage(w http.ResponseWriter, r *http.Request) error 
 func (s *Server) importConfig(w http.ResponseWriter, r *http.Request) error {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxImport))
 	if err != nil {
-		return badRequest(err)
+		return domain.Invalidf("%v", err)
 	}
 	doc, err := config.ParseImport(raw)
 	if err != nil {
-		return badRequest(err)
+		return domain.Invalidf("%v", err)
 	}
 	if r.URL.Query().Get("preview") == "1" {
 		doc.Preview = true

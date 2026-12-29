@@ -924,3 +924,25 @@ func TestManyMonitorsThroughAFlappingDatabase(t *testing.T) {
 		t.Fatalf("notices = %q, want one for each monitor", got)
 	}
 }
+
+// TestHealthSaysThatTheDatabaseIsDown checks each sign of it: a write that
+// fails, and a read that fails while no check is due.
+func TestHealthSaysThatTheDatabaseIsDown(t *testing.T) {
+	r := newRig(t, "m1")
+	r.stored("m1", good)
+	down := func(want bool) {
+		t.Helper()
+		if got := r.svc.Health(bg)["database_down"]; got != want {
+			t.Fatalf("database_down = %v, want %v", got, want)
+		}
+	}
+	down(false)
+	r.f.set(on("begin", errDown))
+	if _, err := r.check("m1", good); !errors.Is(err, schedule.ErrWaits) {
+		t.Fatalf("err = %v, want ErrWaits: the result is safe in the spool", err)
+	}
+	down(true)
+	r.f.set(nil)
+	r.sched.Replay(bg)
+	down(false)
+}

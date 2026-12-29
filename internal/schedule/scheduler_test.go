@@ -458,10 +458,16 @@ func TestChecksGoOnWhileTheDatabaseCannotBeRead(t *testing.T) {
 	s.Store = cs
 	sem := make(chan struct{}, s.Workers)
 	tickOnce(s, sem)
+	if s.DatabaseDown() {
+		t.Fatal("DatabaseDown before the first fault")
+	}
 	cs.err = errors.New("db gone")
 	for range 3 {
 		clk.Advance(10 * time.Second)
 		tickOnce(s, sem)
+	}
+	if !s.DatabaseDown() {
+		t.Fatal("DatabaseDown = false while no monitor can be read")
 	}
 	if p.calls() != 3 {
 		t.Fatalf("checks while the database is gone = %d, want 3", p.calls())
@@ -470,6 +476,9 @@ func TestChecksGoOnWhileTheDatabaseCannotBeRead(t *testing.T) {
 	clk.Advance(10 * time.Second)
 	tickOnce(s, sem)
 	tickOnce(s, sem)
+	if s.DatabaseDown() {
+		t.Fatal("DatabaseDown after the last fault")
+	}
 	if strings.Count(log.String(), "db gone") != 1 || strings.Count(log.String(), "can be read again") != 1 {
 		t.Fatalf("want one line for the error and one for its end:\n%s", &log)
 	}
@@ -489,6 +498,31 @@ func TestTickLogsNoErrorAtShutdown(t *testing.T) {
 	s.tick(ctx, make(chan struct{}, 1))
 	if log.Len() != 0 {
 		t.Fatalf("a shutdown logged:\n%s", &log)
+	}
+}
+
+// stopStore ends the run in the moment that a check reads its endpoint.
+type stopStore struct {
+	store.Store
+	stop context.CancelFunc
+}
+
+func (s stopStore) GetEndpoint(ctx context.Context, id domain.EndpointID) (domain.Endpoint, error) {
+	s.stop()
+	return s.Store.GetEndpoint(ctx, id)
+}
+
+// TestShutdownBeforeACheckIsNoFault is the same for a check that has just begun.
+func TestShutdownBeforeACheckIsNoFault(t *testing.T) {
+	p := &fakeProbe{}
+	s, _, st := newTestScheduler(t, 1, p)
+	var log bytes.Buffer
+	s.Log = slog.New(slog.NewTextHandler(&log, nil))
+	m := addMonitor(t, st, "m1", nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	s.Store = stopStore{st, cancel}
+	if err := s.runOne(ctx, m, domain.EffectiveValue{Interval: 10 * time.Second}); !errors.Is(err, errAborted) || log.Len() != 0 || p.calls() != 0 {
+		t.Fatalf("err = %v, checks = %d, want errAborted and no log line:\n%s", err, p.calls(), &log)
 	}
 }
 

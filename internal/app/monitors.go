@@ -85,8 +85,8 @@ type newMonitor struct {
 }
 
 // buildMonitor makes the monitor that req asks for, or says what is wrong with it.
-func buildMonitor(req AddMonitorRequest, groups []domain.Group) (newMonitor, error) {
-	now := time.Now().UTC()
+func (s *Service) buildMonitor(req AddMonitorRequest, groups []domain.Group) (newMonitor, error) {
+	now := s.now()
 	h := domain.Host{ID: domain.HostID(domain.NewID()), Name: req.HostName, CreatedAt: now, UpdatedAt: now}
 	ep := domain.Endpoint{
 		ID: domain.EndpointID(domain.NewID()), HostID: h.ID,
@@ -113,13 +113,15 @@ func buildMonitor(req AddMonitorRequest, groups []domain.Group) (newMonitor, err
 }
 
 func (s *Service) storeMonitor(ctx context.Context, n newMonitor) error {
-	if err := s.Store.UpsertHost(ctx, n.host); err != nil {
-		return err
-	}
-	if err := s.Store.UpsertEndpoint(ctx, n.endpoint); err != nil {
-		return err
-	}
-	return s.Store.UpsertMonitor(ctx, n.monitor)
+	return s.Store.InTx(ctx, func(tx store.Store) error {
+		if err := tx.UpsertHost(ctx, n.host); err != nil {
+			return err
+		}
+		if err := tx.UpsertEndpoint(ctx, n.endpoint); err != nil {
+			return err
+		}
+		return tx.UpsertMonitor(ctx, n.monitor)
+	})
 }
 
 // AddMonitor stores a new monitor. The scheduler takes it up by itself.
@@ -130,7 +132,7 @@ func (s *Service) AddMonitor(ctx context.Context, req AddMonitorRequest) (domain
 	if err != nil {
 		return domain.Monitor{}, err
 	}
-	n, err := buildMonitor(req, groups)
+	n, err := s.buildMonitor(req, groups)
 	if err != nil {
 		return domain.Monitor{}, err
 	}

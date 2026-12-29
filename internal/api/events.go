@@ -11,7 +11,8 @@ import (
 )
 
 // events streams the status rows: a snapshot, then an update at each SSEInterval.
-// It returns when the client leaves or when EndStreams is called.
+// It returns when the client leaves, when its token is revoked, or when
+// EndStreams is called.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) error {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -48,6 +49,11 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) error {
 		case <-s.streams.Done():
 			return nil
 		case <-ticker.C:
+			// A token can be revoked while its stream is open. When the store
+			// cannot tell, the list below fails too, and says so.
+			if role, err := s.Auth.Role(r); err == nil && !role.CanRead() {
+				return nil
+			}
 			rows, err := s.Svc.ListStatus(r.Context())
 			if err != nil {
 				if !staleSent && time.Since(lastGood) > listErrStaleAfter {

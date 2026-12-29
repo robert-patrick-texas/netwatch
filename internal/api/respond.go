@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"time"
@@ -26,11 +25,7 @@ type statusError struct {
 
 func (e statusError) Unwrap() error { return e.error }
 
-// badRequest marks err as the client's mistake.
-func badRequest(err error) error { return statusError{err, http.StatusBadRequest} }
-
-// writeError sends err as JSON. A missing row is a 404, even inside a badRequest.
-// An error that no rule names is a 500.
+// writeError sends err as JSON. An error that no rule names is a 500.
 func writeError(w http.ResponseWriter, err error) {
 	code := http.StatusInternalServerError
 	var se statusError
@@ -43,6 +38,8 @@ func writeError(w http.ResponseWriter, err error) {
 		code = http.StatusBadRequest
 	case errors.Is(err, store.ErrGroupInUse), errors.Is(err, app.ErrRootGroup), errors.Is(err, schedule.ErrRunning):
 		code = http.StatusConflict
+	case errors.Is(err, schedule.ErrWaits):
+		code = http.StatusServiceUnavailable
 	}
 	_ = writeJSON(w, code, map[string]string{"error": err.Error()})
 }
@@ -94,7 +91,7 @@ func bodyDecoder(w http.ResponseWriter, r *http.Request) *json.Decoder {
 
 func badBody(err error) error {
 	if err != nil {
-		return badRequest(fmt.Errorf("the request body: %w", err))
+		return domain.Invalidf("the request body: %v", err)
 	}
 	return nil
 }
@@ -107,7 +104,7 @@ func queryDuration(q url.Values, name string, def time.Duration) (time.Duration,
 	}
 	d, err := time.ParseDuration(v)
 	if err != nil || d <= 0 {
-		return 0, badRequest(fmt.Errorf("%s must be a positive Go duration, such as 30m", name))
+		return 0, domain.Invalidf("%s must be a positive Go duration, such as 30m", name)
 	}
 	return d, nil
 }
@@ -120,7 +117,7 @@ func queryTime(q url.Values, name string, def time.Time) (time.Time, error) {
 	}
 	t, err := time.Parse(time.RFC3339, v)
 	if err != nil {
-		return t, badRequest(fmt.Errorf("%s must be an RFC 3339 time, such as 2026-01-02T15:04:05Z", name))
+		return t, domain.Invalidf("%s must be an RFC 3339 time, such as 2026-01-02T15:04:05Z", name)
 	}
 	return t.UTC(), nil
 }
@@ -139,7 +136,7 @@ func queryWindow(r *http.Request, def time.Duration) (from, to time.Time, err er
 		return from, to, err
 	}
 	if !from.Before(to) {
-		return from, to, badRequest(errors.New("from must be before to"))
+		return from, to, domain.Invalidf("from must be before to")
 	}
 	return from, to, nil
 }

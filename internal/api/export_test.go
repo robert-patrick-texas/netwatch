@@ -1,9 +1,6 @@
 package api
 
-var (
-	BadRequest = badRequest
-	WriteError = writeError
-)
+var WriteError = writeError
 
 // Patterns lists the ServeMux pattern of each route, for the tests that must
 // cover every one.
