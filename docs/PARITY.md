@@ -2,28 +2,28 @@
 
 Each row is one operation and the way each client does it. `TestParityOperationsOverHTTP`,
 `TestStatusPagesOverHTTP` and `TestAccessControlOnEveryRoute` in `internal/api` test the
-HTTP API column.
+HTTP API of each row.
 
-| Operation | CLI | HTTP API | Web UI | TUI | Notes |
-|---|---|---|---|---|---|
-| List status | `status` | `GET /api/v1/status` (or `GET /api/v1/monitors`) | live SSE + table | yes | TUI: `/` filters by name or target |
-| Add monitor | `add` | `POST /api/v1/monitors` | form | — | types: http/icmp/tcp/tls/dns/ssh; `interval` in nanoseconds |
-| Check now | `check` | `POST /api/v1/monitors/:id/check` | after add | — | |
-| History | `history` | `GET /api/v1/monitors/:id` | — | — | the newest 50 observations; `?limit=` from 1 to 1000; 404 for an unknown monitor |
-| Pause / resume | `pause`/`resume` | `POST /api/v1/monitors/:id/pause|resume` | — | yes | |
-| Maintenance | `maint` | `POST /api/v1/monitors/:id/maintenance?duration=30m` | — | — | default 1h; `?clear=1` ends it; a bad duration gets 400 |
-| Availability | `avail` | `GET /api/v1/monitors/:id/availability` | — | — | `?window=` or `?from=&to=` (RFC 3339); default 24h |
-| Buckets | `buckets` | `GET /api/v1/monitors/:id/buckets` | — | — | `?kind=1m|15m`; default the last 2h |
-| Incidents | — | `GET /api/v1/monitors/:id/incidents` | — | — | the last 50 |
-| Groups | — | `GET/POST /api/v1/groups` | — | — | CLI create via import |
-| Tokens | `token create` | `GET/POST /api/v1/tokens`, `POST /api/v1/tokens/:id/revoke` | — | — | Admin; secret once |
-| Import | `import` | `POST /api/v1/import` | — | — | YAML/JSON, at most 2 MiB; `?preview=1` |
-| Notify channels | — | `GET/POST /api/v1/notify/channels` | — | — | Secrets redacted on read; POST with an `id` updates, and `***` keeps the stored secret |
-| Status pages | `status-page create` | `GET/POST /api/v1/status-pages`, `DELETE /api/v1/status-pages/:id` | `/status/:slug` | — | public JSON: `GET /api/v1/public/status/:slug` |
-| Live stream | — | `GET /api/v1/events` SSE | EventSource | — | snapshot + update + stale events |
-| Health | `health` | `GET /api/v1/health` | meta line | — | |
-| Ready | — | `GET /api/v1/ready` | — | — | 503 when the spool is full |
-| Metrics | — | `GET /metrics` | — | — | Prometheus text |
+| Operation · CLI · Web UI · TUI · HTTP API · Notes |
+|---|
+| **List status** · **CLI:** `status` · **Web UI:** live SSE + table · **TUI:** yes<br>**HTTP API:** `GET /api/v1/status` (or `GET /api/v1/monitors`)<br>**Notes:** TUI: `/` filters by name or target |
+| **Add monitor** · **CLI:** `add` · **Web UI:** form · **TUI:** —<br>**HTTP API:** `POST /api/v1/monitors`<br>**Notes:** types: http/icmp/tcp/tls/dns/ssh; `interval` in nanoseconds |
+| **Check now** · **CLI:** `check` · **Web UI:** after add · **TUI:** —<br>**HTTP API:** `POST /api/v1/monitors/:id/check` |
+| **History** · **CLI:** `history` · **Web UI:** — · **TUI:** —<br>**HTTP API:** `GET /api/v1/monitors/:id`<br>**Notes:** the newest 50 observations; `?limit=` from 1 to 1000; 404 for an unknown monitor |
+| **Pause / resume** · **CLI:** `pause`/`resume` · **Web UI:** — · **TUI:** yes<br>**HTTP API:** `POST /api/v1/monitors/:id/pause\|resume` |
+| **Maintenance** · **CLI:** `maint` · **Web UI:** — · **TUI:** —<br>**HTTP API:** `POST /api/v1/monitors/:id/maintenance?duration=30m`<br>**Notes:** default 1h; `?clear=1` ends it; a bad duration gets 400 |
+| **Availability** · **CLI:** `avail` · **Web UI:** — · **TUI:** —<br>**HTTP API:** `GET /api/v1/monitors/:id/availability`<br>**Notes:** `?window=` or `?from=&to=` (RFC 3339); default 24h |
+| **Buckets** · **CLI:** `buckets` · **Web UI:** — · **TUI:** —<br>**HTTP API:** `GET /api/v1/monitors/:id/buckets`<br>**Notes:** `?kind=1m\|15m`; default the last 2h |
+| **Incidents** · **CLI:** — · **Web UI:** — · **TUI:** —<br>**HTTP API:** `GET /api/v1/monitors/:id/incidents`<br>**Notes:** the last 50 |
+| **Groups** · **CLI:** — · **Web UI:** — · **TUI:** —<br>**HTTP API:** `GET/POST /api/v1/groups`<br>**Notes:** CLI create via import |
+| **Tokens** · **CLI:** `token create` · **Web UI:** — · **TUI:** —<br>**HTTP API:** `GET/POST /api/v1/tokens`, `POST /api/v1/tokens/:id/revoke`<br>**Notes:** Admin; secret once |
+| **Import** · **CLI:** `import` · **Web UI:** — · **TUI:** —<br>**HTTP API:** `POST /api/v1/import`<br>**Notes:** YAML/JSON, at most 2 MiB; `?preview=1` |
+| **Notify channels** · **CLI:** — · **Web UI:** — · **TUI:** —<br>**HTTP API:** `GET/POST /api/v1/notify/channels`<br>**Notes:** Secrets redacted on read; POST with an `id` updates, and `***` keeps the stored secret |
+| **Status pages** · **CLI:** `status-page create` · **Web UI:** `/status/:slug` · **TUI:** —<br>**HTTP API:** `GET/POST /api/v1/status-pages`, `DELETE /api/v1/status-pages/:id`<br>**Notes:** public JSON: `GET /api/v1/public/status/:slug` |
+| **Live stream** · **CLI:** — · **Web UI:** EventSource · **TUI:** —<br>**HTTP API:** `GET /api/v1/events` SSE<br>**Notes:** snapshot + update + stale events |
+| **Health** · **CLI:** `health` · **Web UI:** meta line · **TUI:** —<br>**HTTP API:** `GET /api/v1/health` |
+| **Ready** · **CLI:** — · **Web UI:** — · **TUI:** —<br>**HTTP API:** `GET /api/v1/ready`<br>**Notes:** 503 when the spool is full |
+| **Metrics** · **CLI:** — · **Web UI:** — · **TUI:** —<br>**HTTP API:** `GET /metrics`<br>**Notes:** Prometheus text |
 
 No client can delete or edit a monitor, or delete a group. Import reports a `delete` row as
 skipped.

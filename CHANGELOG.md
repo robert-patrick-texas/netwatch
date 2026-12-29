@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Docs:** the table in `docs/PARITY.md` has one column, a row for each operation, so GitHub
+  shows it whole. Two rows were wrong there: "Pause / resume" had its values in the wrong
+  columns, and "Buckets" lost its default time.
+
 ## 0.1.0 - 2026-12-21
 
 The first release of netwatch: a network availability monitor in one Go executable for
