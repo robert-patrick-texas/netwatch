@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -131,7 +133,7 @@ func (p *HTTPProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.
 			// the target failed, as in the TCP and TLS probes.
 			obs.Outcome = domain.OutcomeFail
 		}
-		obs.Message = err.Error()
+		obs.Message = requestError(req, err)
 		return obs, nil
 	}
 	defer resp.Body.Close()
@@ -171,6 +173,21 @@ func (p *HTTPProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.
 	obs.RTTsNs = []int64{obs.ElapsedNs}
 	obs.Outcome = domain.OutcomeOK
 	return obs, nil
+}
+
+// requestError says why the request failed, the cause first. It leaves out the
+// URL, which every client shows beside it, but names the server that a redirect
+// led to.
+func requestError(req *http.Request, err error) string {
+	var failed *url.Error
+	if !errors.As(err, &failed) {
+		return err.Error()
+	}
+	text := failed.Err.Error()
+	if at, err := url.Parse(failed.URL); err == nil && (at.Scheme != req.URL.Scheme || at.Host != req.URL.Host) {
+		text += " (after a redirect to " + at.Scheme + "://" + at.Host + ")"
+	}
+	return text
 }
 
 // jsonPathString supports dotted paths like "status" or "data.ok" on JSON objects.

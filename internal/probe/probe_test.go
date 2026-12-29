@@ -383,6 +383,18 @@ func TestHTTPTimeoutAndErrors(t *testing.T) {
 	if obs.Outcome != domain.OutcomeFail || obs.Message == "" {
 		t.Fatalf("refused: %+v", obs)
 	}
+	// The clients show the target beside the message, so the cause comes first.
+	addr := closedAddr(t)
+	refused, _ := p.Check(ctxTimeout(t, 2*time.Second), domain.MonitorSpec{Target: "http://user:pass@" + addr + "/long/path"})
+	if !strings.HasPrefix(refused.Message, "dial tcp "+addr) || !strings.HasSuffix(refused.Message, "connection refused") {
+		t.Errorf("refused: %q", refused.Message)
+	}
+	hop := httptest.NewServer(http.RedirectHandler("https://"+addr+"/?key=secret", http.StatusFound))
+	defer hop.Close()
+	refused, _ = p.Check(ctxTimeout(t, 2*time.Second), domain.MonitorSpec{Target: hop.URL})
+	if !strings.HasPrefix(refused.Message, "dial tcp ") || !strings.HasSuffix(refused.Message, "(after a redirect to https://"+addr+")") {
+		t.Errorf("refused after a redirect: %q", refused.Message)
+	}
 	obs, _ = p.Check(ctxTimeout(t, 2*time.Second), domain.MonitorSpec{Target: "http://[::1"})
 	if obs.Outcome != domain.OutcomeError {
 		t.Fatalf("bad URL: %+v", obs)
