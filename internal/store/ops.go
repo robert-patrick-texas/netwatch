@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -69,6 +71,12 @@ func (s *sqlStore) ResolveIncident(ctx context.Context, id string, at time.Time)
 	return err
 }
 
+// SetIncidentState changes the state of an incident, with the reason.
+func (s *sqlStore) SetIncidentState(ctx context.Context, id string, state domain.CheckState, message string) error {
+	_, err := s.c.exec(ctx, `UPDATE incidents SET state=?, message=? WHERE id=?`, state, message, id)
+	return err
+}
+
 func (s *sqlStore) ListIncidents(ctx context.Context, id domain.MonitorID, limit int) ([]domain.Incident, error) {
 	return list(ctx, s.c, scanIncident, `SELECT `+incidentCols+` FROM incidents
 WHERE monitor_id=? ORDER BY opened_at DESC, id COLLATE "C" DESC LIMIT ?`, id, orDefault(limit))
@@ -112,10 +120,12 @@ ON CONFLICT(id) DO NOTHING`,
 	return err
 }
 
-func (s *sqlStore) HasNotice(ctx context.Context, incidentID string) (bool, error) {
-	var has bool
-	err := s.c.row(ctx, `SELECT EXISTS (SELECT 1 FROM notify_outbox WHERE incident_id=?)`, incidentID).Scan(&has)
-	return has, err
+func (s *sqlStore) LastNotice(ctx context.Context, incidentID string) (payload string, err error) {
+	err = s.c.row(ctx, `SELECT payload FROM notify_outbox WHERE incident_id=? ORDER BY created_at DESC, id COLLATE "C" LIMIT 1`, incidentID).Scan(&payload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return payload, err
 }
 
 func (s *sqlStore) ListDueOutbox(ctx context.Context, now time.Time, limit int) ([]domain.NotifyOutboxItem, error) {
@@ -123,8 +133,12 @@ func (s *sqlStore) ListDueOutbox(ctx context.Context, now time.Time, limit int) 
 		err = r.Scan(&it.ID, &it.ChannelID, &it.IncidentID, &it.Payload, &it.Attempts, timeCol(&it.NextAttempt),
 			&it.LastError, nullTimeCol(&it.DeliveredAt), timeCol(&it.CreatedAt))
 		return it, err
-	}, `SELECT `+outboxCols+` FROM notify_outbox
-WHERE delivered_at IS NULL AND dead_lettered_at IS NULL AND next_attempt<=? ORDER BY next_attempt, id COLLATE "C" LIMIT ?`,
+	}, `SELECT `+outboxCols+` FROM (
+  SELECT `+outboxCols+`, row_number() OVER (PARTITION BY channel_id ORDER BY next_attempt, id COLLATE "C") AS place
+  FROM notify_outbox n WHERE delivered_at IS NULL AND dead_lettered_at IS NULL AND next_attempt<=? AND NOT EXISTS (
+    SELECT 1 FROM notify_outbox WHERE incident_id<>'' AND incident_id=n.incident_id AND channel_id=n.channel_id AND created_at<n.created_at
+    AND delivered_at IS NULL AND dead_lettered_at IS NULL)) due
+WHERE place<=? ORDER BY next_attempt, id COLLATE "C"`,
 		now, orDefault(limit))
 }
 

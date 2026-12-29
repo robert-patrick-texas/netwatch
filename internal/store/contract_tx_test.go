@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -123,28 +124,58 @@ func caseAllOrNothing(t *testing.T, st fullStore) {
 }
 
 func caseNotices(t *testing.T, st fullStore) {
-	has := func(id string) bool {
+	last := func(incident, want string) {
 		t.Helper()
-		ok, err := st.HasNotice(ctx, id)
+		if got, err := st.LastNotice(ctx, incident); err != nil || got != want {
+			t.Errorf("last notice of %s = %q, %v; want %q", incident, got, err, want)
+		}
+	}
+	due := func(limit int, want ...string) {
+		t.Helper()
+		items, err := st.ListDueOutbox(ctx, base.Add(time.Hour), limit)
 		must(t, err)
-		return ok
+		got := []string{}
+		for _, it := range items {
+			got = append(got, it.ID)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("due = %q, want %q", got, want)
+		}
 	}
-	if has("i1") {
-		t.Error("a notice before any is queued")
+	put := func(id, channel, incident string, created time.Duration) {
+		t.Helper()
+		must(t, st.EnqueueOutbox(ctx, domain.NotifyOutboxItem{ID: id, ChannelID: channel, IncidentID: incident,
+			Payload: "payload of " + id, NextAttempt: base.Add(created), CreatedAt: base.Add(created)}))
 	}
-	item := domain.NotifyOutboxItem{ID: "n1", ChannelID: "c1", IncidentID: "i1", Payload: "first", NextAttempt: base, CreatedAt: base}
-	must(t, st.EnqueueOutbox(ctx, item))
-	item.Payload = "second"
-	must(t, st.EnqueueOutbox(ctx, item)) // the same event again
-	due, err := st.ListDueOutbox(ctx, base, 10)
-	must(t, err)
-	if len(due) != 1 || due[0].Payload != "first" {
-		t.Errorf("queue = %+v, want the first item only", due)
-	}
-	must(t, st.MarkOutboxDelivered(ctx, "n1", base))
-	if !has("i1") || has("i2") {
-		t.Errorf("i1 has a notice: %v, i2: %v; want true (also once sent) and false", has("i1"), has("i2"))
-	}
+	last("i1", "")
+	put("start", "c1", "i1", 0)
+	must(t, st.EnqueueOutbox(ctx, domain.NotifyOutboxItem{ID: "start", ChannelID: "c1", IncidentID: "i1", Payload: "the same event again", CreatedAt: base}))
+	last("i1", "payload of start")
+
+	// The end waits for the start, on the same channel only.
+	put("end", "c1", "i1", time.Minute)
+	put("end-2", "c2", "i1", time.Minute)
+	put("other", "c1", "i2", 2*time.Minute)
+	last("i1", "payload of end")
+	due(10, "start", "end-2", "other")
+	due(1, "start", "end-2") // the limit is for each channel
+	must(t, st.MarkOutboxRetry(ctx, "start", 1, base.Add(2*time.Hour), "boom"))
+	due(10, "end-2", "other")
+	must(t, st.MarkOutboxDelivered(ctx, "start", base))
+	due(10, "end", "end-2", "other")
+	last("i1", "payload of end")
+
+	put("start-3", "c1", "i3", 0)
+	put("end-3", "c1", "i3", 3*time.Minute)
+	due(10, "start-3", "end", "end-2", "other")
+	must(t, st.MarkOutboxDeadLetter(ctx, "start-3", base, "gave up")) // nothing more to wait for
+	due(10, "end", "end-2", "other", "end-3")
+
+	put("restart-1", "c3", "", 0) // these two have nothing to do with each other
+	put("restart-2", "c3", "", time.Minute)
+	due(1, "restart-1", "end", "end-2")
+	must(t, st.MarkOutboxRetry(ctx, "restart-1", 1, base.Add(2*time.Hour), "boom"))
+	due(1, "end", "end-2", "restart-2")
 }
 
 func TestUnavailable(t *testing.T) {

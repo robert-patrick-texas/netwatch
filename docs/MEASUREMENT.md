@@ -64,6 +64,10 @@ Defaults: fail threshold 3, recover threshold 2. Each monitor can have its own t
 
 **Incidents:** a monitor that goes down or degraded gets an incident, and each enabled channel a notice. The incident ends when the monitor is healthy again. The channels hear of the end when they heard of the start. No incident opens for a result from a pause or a maintenance window. When the monitor is still down or degraded after it, the next bad result opens the incident.
 
+**A degraded monitor that goes down** keeps its incident, which then says down. Each channel gets one notice more: again the event `open` with the same `incident_id`, now with the state `down`. A monitor that goes from down to degraded gives no notice.
+
+**Each channel gets its notices on its own,** once a minute. One that does not answer holds up no other channel. A notice that fails is tried again after 1, 2, 4 and up to 64 minutes, 8 times in all. The notice of the end waits until the one of the start is delivered or given up, so the last word is never an old "down".
+
 ## Availability (time-weighted)
 
 A report on the window `[W0, W1)` walks the stored checks in time order. Each check moves the

@@ -23,7 +23,12 @@ import (
 
 func setupSvc(t *testing.T) (*app.Service, *store.SQLite) {
 	t.Helper()
-	dir := t.TempDir()
+	return setupSvcIn(t, t.TempDir())
+}
+
+// setupSvcIn keeps the database in dir/t.db.
+func setupSvcIn(t *testing.T, dir string) (*app.Service, *store.SQLite) {
+	t.Helper()
 	st, err := store.OpenSQLite(filepath.Join(dir, "t.db"))
 	if err != nil {
 		t.Fatal(err)

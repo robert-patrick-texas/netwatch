@@ -2,7 +2,10 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"time"
 
@@ -51,7 +54,6 @@ func (s *Service) HandleStateChange(ctx context.Context, st store.Store, m domai
 	if err != nil && !store.IsNotFound(err) {
 		return err
 	}
-	event := "open"
 	switch {
 	case c.Next.Bad():
 		// Pause and maintenance keep the monitor silent; a recovery still counts below.
@@ -59,37 +61,54 @@ func (s *Service) HandleStateChange(ctx context.Context, st store.Store, m domai
 		if err != nil || len(silent) > 0 {
 			return err
 		}
-		if !open {
+		switch {
+		case !open:
 			inc = domain.Incident{
 				ID: string(domain.NewID()), MonitorID: m.ID, OpenedAt: c.At,
 				State: c.Next, Message: c.Message, DedupKey: string(m.ID) + ":" + string(c.Next),
 			}
-			if err := st.OpenIncident(ctx, inc); err != nil {
-				return err
-			}
+			err = st.OpenIncident(ctx, inc)
+		case inc.State == domain.StateDegraded && c.Next == domain.StateDown:
+			inc.State, inc.Message = c.Next, c.Message
+			err = st.SetIncidentState(ctx, inc.ID, inc.State, inc.Message)
+		}
+		if err != nil {
+			return err
 		}
 	case open && c.Prev.Bad() && c.Next == domain.StateHealthy:
-		event = "resolve"
 		if err := st.ResolveIncident(ctx, inc.ID, c.At); err != nil {
 			return err
 		}
 	default:
 		return nil
 	}
-	// Who was told of the incident hears of its end, and nobody else. An incident
-	// that newer results may end is told of only with the last of them.
-	told, err := st.HasNotice(ctx, inc.ID)
-	if err != nil || told != (event == "resolve") || (event == "open" && c.More) {
+
+	last, err := st.LastNotice(ctx, inc.ID)
+	if err != nil {
 		return err
 	}
-	at := inc.OpenedAt
-	if event == "resolve" {
-		at = c.At
+	var told notify.Payload // what people know of the incident
+	_ = json.Unmarshal([]byte(last), &told)
+	p := notify.Payload{
+		Event: "open", IncidentID: inc.ID, MonitorID: string(m.ID),
+		Monitor: m.Name, State: inc.State, Message: inc.Message, At: inc.OpenedAt,
 	}
-	return s.enqueueNotify(ctx, st, inc.ID+"-"+event, notify.Payload{
-		Event: event, IncidentID: inc.ID, MonitorID: string(m.ID),
-		Monitor: m.Name, State: inc.State, Message: inc.Message, At: at,
-	})
+	key := "open"
+	switch {
+	case !c.Next.Bad():
+		if last == "" {
+			return nil // who did not hear of the start does not hear of the end
+		}
+		p.Event, key, p.At = "resolve", "resolve", c.At
+	case c.More:
+		return nil // newer results may end the incident: only the last of them tells of it
+	case last == "":
+	case told.State == domain.StateDegraded && inc.State == domain.StateDown:
+		key, p.At = "down", c.At // it got worse: the same incident, and one notice more
+	default:
+		return nil
+	}
+	return s.enqueueNotify(ctx, st, inc.ID+"-"+key, p)
 }
 
 // ReportUncleanStop queues a notice that the daemon before this one ended
@@ -133,46 +152,73 @@ func (s *Service) enqueueNotify(ctx context.Context, st store.Store, key string,
 // MaxOutboxAttempts before dead-letter (no further delivery attempts).
 const MaxOutboxAttempts = 8
 
-// DrainOutbox delivers due notification items.
+// DrainOutbox delivers due notification items. Each channel goes on its own, so
+// that one that does not answer holds up no other one.
 func (s *Service) DrainOutbox(ctx context.Context, reg *notify.Registry) error {
 	if reg == nil {
 		return nil
 	}
-	now := s.now()
-	items, err := s.Store.ListDueOutbox(ctx, now, 50)
+	items, err := s.Store.ListDueOutbox(ctx, s.now(), 50)
 	if err != nil {
 		return err
 	}
+	byChannel := map[string][]domain.NotifyOutboxItem{}
 	for _, item := range items {
-		backoff := time.Duration(1<<min(item.Attempts, 6)) * time.Minute
+		byChannel[item.ChannelID] = append(byChannel[item.ChannelID], item)
+	}
+	ends := make(chan error)
+	for id, items := range byChannel {
+		go func() { ends <- s.drainChannel(ctx, reg, id, items) }()
+	}
+	for range byChannel {
+		err = errors.Join(err, <-ends)
+	}
+	return err
+}
+
+// drainChannel sends the items of one channel in turn. After a timeout it leaves
+// the rest for the next drain. An error is one of the store, or the end of ctx.
+func (s *Service) drainChannel(ctx context.Context, reg *notify.Registry, id string, items []domain.NotifyOutboxItem) error {
+	ch, err := s.Store.GetNotifyChannel(ctx, id)
+	if err != nil && !store.IsNotFound(err) {
+		return err
+	}
+	send := func([]byte) error { return errors.New("channel missing/disabled") }
+	if err == nil && ch.Enabled {
+		send = func(payload []byte) error {
+			n, err := reg.Get(ch.Type)
+			if err != nil {
+				return err
+			}
+			return n.Send(ctx, ch.Params, payload)
+		}
+	}
+	mark := context.WithoutCancel(ctx) // what was sent must be on record, also at a stop
+	for _, item := range items {
 		// Move the next attempt before the send. While the database can be read
 		// and not written, the notice would else go out again at each drain.
-		if err := s.Store.MarkOutboxRetry(ctx, item.ID, item.Attempts, now.Add(backoff), item.LastError); err != nil {
+		next := s.now().Add(time.Duration(1<<min(item.Attempts, 6)) * time.Minute)
+		if err := s.Store.MarkOutboxRetry(ctx, item.ID, item.Attempts, next, item.LastError); err != nil {
 			return err
 		}
-		fail := func(msg string, backoff time.Duration) {
-			next := item.Attempts + 1
-			if next >= MaxOutboxAttempts {
-				_ = s.Store.MarkOutboxDeadLetter(ctx, item.ID, now, msg)
-				return
-			}
-			_ = s.Store.MarkOutboxRetry(ctx, item.ID, next, now.Add(backoff), msg)
+		failure := send([]byte(item.Payload))
+		switch {
+		case failure == nil:
+			err = s.Store.MarkOutboxDelivered(mark, item.ID, s.now())
+		case ctx.Err() != nil:
+			return ctx.Err() // the daemon stops, and the channel is not to blame
+		case item.Attempts+1 >= MaxOutboxAttempts:
+			err = s.Store.MarkOutboxDeadLetter(mark, item.ID, s.now(), failure.Error())
+		default:
+			err = s.Store.MarkOutboxRetry(mark, item.ID, item.Attempts+1, next, failure.Error())
 		}
-		ch, err := s.Store.GetNotifyChannel(ctx, item.ChannelID)
-		if err != nil || !ch.Enabled {
-			fail("channel missing/disabled", 5*time.Minute)
-			continue
-		}
-		n, err := reg.Get(ch.Type)
 		if err != nil {
-			fail(err.Error(), time.Minute)
-			continue
+			return err
 		}
-		if err := n.Send(ctx, ch.Params, []byte(item.Payload)); err != nil {
-			fail(err.Error(), backoff)
-			continue
+		var netErr net.Error
+		if errors.As(failure, &netErr) && netErr.Timeout() {
+			return nil
 		}
-		_ = s.Store.MarkOutboxDelivered(ctx, item.ID, now)
 	}
 	return nil
 }

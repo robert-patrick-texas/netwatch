@@ -2,6 +2,7 @@ package schedule_test
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
@@ -174,6 +175,7 @@ func (p *scripted) Check(context.Context, domain.MonitorSpec) (domain.Observatio
 type rig struct {
 	t     *testing.T
 	dir   string // of the spool
+	db    *sql.DB
 	clk   *clock.Fake
 	st    *store.SQLite
 	f     *faults
@@ -194,12 +196,18 @@ const (
 func newRig(t *testing.T, monitors ...domain.MonitorID) *rig {
 	t.Helper()
 	t.Parallel() // a rig shares nothing, and these are the slowest tests
-	st, err := store.OpenSQLite(filepath.Join(t.TempDir(), "t.db"))
+	path := filepath.Join(t.TempDir(), "t.db")
+	st, err := store.OpenSQLite(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	r := &rig{t: t, clk: clock.NewFake(t0), st: st, f: &faults{}, probe: &scripted{}}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	r := &rig{t: t, db: db, clk: clock.NewFake(t0), st: st, f: &faults{}, probe: &scripted{}}
 	st.Clock = r.clk
 	for _, id := range monitors {
 		ep := domain.Endpoint{ID: domain.EndpointID("e-" + id), HostID: "h", Target: "192.0.2.10:80"}
@@ -295,14 +303,18 @@ func (r *rig) incidents(id domain.MonitorID) []domain.Incident {
 // notices returns "event monitor time" for each queued notice, in time order.
 func (r *rig) notices() []string {
 	r.t.Helper()
-	items, err := r.st.ListDueOutbox(bg, r.clk.Now().Add(time.Hour), 100)
+	rows, err := r.db.Query(`SELECT payload FROM notify_outbox ORDER BY id`)
 	r.must(err)
+	defer rows.Close()
 	var ps []notify.Payload
-	for _, it := range items {
+	for rows.Next() {
+		var text string
+		r.must(rows.Scan(&text))
 		var p notify.Payload
-		r.must(json.Unmarshal([]byte(it.Payload), &p))
+		r.must(json.Unmarshal([]byte(text), &p))
 		ps = append(ps, p)
 	}
+	r.must(rows.Err())
 	slices.SortStableFunc(ps, func(a, b notify.Payload) int { return a.At.Compare(b.At) })
 	out := []string{}
 	for _, p := range ps {
@@ -404,6 +416,27 @@ func TestOutageEndsAKnownIncident(t *testing.T) {
 		note("resolve", "m1", at1[1]), note("resolve", "m2", at2[1]),
 		note("open", "m2", at2[9]),
 	)
+}
+
+// TestDegradedTargetGoesDownInAnOutage has an incident that people heard of as
+// degraded. They hear once more: that the target is down.
+func TestDegradedTargetGoesDownInAnOutage(t *testing.T) {
+	const degraded = domain.OutcomeDegraded
+	r := newRig(t, "m1", "m2")
+	first := r.stored("m1", good, degraded)[1]
+	live := r.stored("m1", fail, fail, fail, fail)[2]
+	want := []string{note("open", "m1", first), note("open", "m1", live)}
+	r.wantNotices(want...)
+	if incs := r.incidents("m1"); len(incs) != 1 || incs[0].State != domain.StateDown || !incs[0].OpenedAt.Equal(first) {
+		t.Fatalf("incidents = %+v, want one that is down, open since %v", incs, first)
+	}
+
+	want = append(want, note("open", "m2", r.stored("m2", good, degraded)[1]))
+	r.f.set(every(errDown))
+	at := r.kept("m2", fail, fail, fail, fail, fail)
+	r.f.set(nil)
+	r.sched.Replay(bg)
+	r.wantNotices(append(want, note("open", "m2", at[4]))...)
 }
 
 // TestCrashAtEachStepCountsOnce kills the daemon at each step of the result

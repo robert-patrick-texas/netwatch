@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -130,5 +131,44 @@ func TestFailedStartKeepsTheUncleanMark(t *testing.T) {
 	a, _, _ := startDaemon(t, "--data-dir", dir, "--http", "127.0.0.1:0")
 	if h := getOK(t, unixClient(a.sock), "http://netwatch.sock/api/v1/health"); h["unclean_start"] != true {
 		t.Fatalf("health: %v", h)
+	}
+}
+
+// TestStopDuringANotice stops the daemon while a channel does not answer. The
+// notice is the one about a kill, which a start sends.
+func TestStopDuringANotice(t *testing.T) {
+	asked, end := make(chan struct{}, 10), make(chan struct{})
+	hook := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked <- struct{}{}; <-end }))
+	defer hook.Close()
+	defer close(end)
+	dir := t.TempDir()
+	args := []string{"--data-dir", dir, "--http", "127.0.0.1:0"}
+	a, _, stop := startDaemon(t, args...)
+	resp, err := unixClient(a.sock).Post("http://netwatch.sock/api/v1/notify/channels", "application/json",
+		strings.NewReader(`{"name":"hook","type":"webhook","params":{"url":"`+hook.URL+`"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	stop()
+	if err := os.WriteFile(filepath.Join(dir, "spool", "running"), []byte("running\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	old := minutely
+	minutely = 10 * time.Millisecond
+	_, logs, stop := startDaemon(t, args...)
+	defer func() { minutely = old }()
+	select {
+	case <-asked:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("no notice: %s", logs)
+	}
+	began := time.Now()
+	if code := stop(); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	if d := time.Since(began); d > 5*time.Second { // the notifier waits for 15 seconds
+		t.Fatalf("the stop took %v", d)
 	}
 }

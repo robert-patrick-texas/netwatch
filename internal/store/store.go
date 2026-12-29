@@ -77,6 +77,7 @@ type Store interface {
 	// Incidents. OpenIncident returns ErrNoMonitor for a monitor that does not exist.
 	OpenIncident(ctx context.Context, inc domain.Incident) error
 	ResolveIncident(ctx context.Context, id string, at time.Time) error
+	SetIncidentState(ctx context.Context, id string, state domain.CheckState, message string) error
 	FindOpenIncident(ctx context.Context, id domain.MonitorID) (domain.Incident, error)
 	ListIncidents(ctx context.Context, id domain.MonitorID, limit int) ([]domain.Incident, error)
 
@@ -86,8 +87,13 @@ type Store interface {
 	ListNotifyChannels(ctx context.Context) ([]domain.NotifyChannel, error)
 	// EnqueueOutbox changes nothing when an item with this ID is there already.
 	EnqueueOutbox(ctx context.Context, item domain.NotifyOutboxItem) error
-	// HasNotice reports whether any notice of the incident was ever queued.
-	HasNotice(ctx context.Context, incidentID string) (bool, error)
+	// LastNotice returns the payload of the last notice of the incident that was
+	// queued, or "" when there was none.
+	LastNotice(ctx context.Context, incidentID string) (payload string, err error)
+	// ListDueOutbox returns the items to send, at most limit for each channel. An
+	// item is not due while an older one of its incident and channel waits: else
+	// people could hear of the end of an incident before its start. One that names
+	// no incident waits for no other.
 	ListDueOutbox(ctx context.Context, now time.Time, limit int) ([]domain.NotifyOutboxItem, error)
 	MarkOutboxDelivered(ctx context.Context, id string, at time.Time) error
 	MarkOutboxRetry(ctx context.Context, id string, attempts int, next time.Time, lastErr string) error
