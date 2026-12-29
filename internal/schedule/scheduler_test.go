@@ -1,11 +1,14 @@
 package schedule
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -76,7 +79,7 @@ func (f *fakeProbe) lastSpec() domain.MonitorSpec {
 
 var t0 = time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
 
-func newTestScheduler(t *testing.T, workers int, probes ...probe.Probe) (*Scheduler, *clock.Fake, *store.SQLite) {
+func newTestScheduler(t testing.TB, workers int, probes ...probe.Probe) (*Scheduler, *clock.Fake, *store.SQLite) {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := store.OpenSQLite(filepath.Join(dir, "t.db"))
@@ -94,7 +97,7 @@ func newTestScheduler(t *testing.T, workers int, probes ...probe.Probe) (*Schedu
 	return s, clk, st
 }
 
-func addMonitor(t *testing.T, st store.Store, id domain.MonitorID, edit func(*domain.Monitor)) domain.Monitor {
+func addMonitor(t testing.TB, st store.Store, id domain.MonitorID, edit func(*domain.Monitor)) domain.Monitor {
 	t.Helper()
 	ctx := context.Background()
 	if err := st.UpsertHost(ctx, domain.Host{ID: "h1", Name: "h1", CreatedAt: t0, UpdatedAt: t0}); err != nil {
@@ -340,17 +343,212 @@ func TestTickFullPoolRetriesWithoutCounting(t *testing.T) {
 	}
 }
 
+// TestTickFullPoolIsFair gives the pool half the workers it needs. Each
+// monitor must get the same number of checks.
+func TestTickFullPoolIsFair(t *testing.T) {
+	p := &fakeProbe{}
+	s, clk, st := newTestScheduler(t, 1, p)
+	ids := []domain.MonitorID{"m1", "m2", "m3", "m4"}
+	for _, id := range ids {
+		addMonitor(t, st, id, nil)
+	}
+	sem := make(chan struct{}, s.Workers)
+	tickOnce(s, sem)
+	for range 8 {
+		clk.Advance(10 * time.Second)
+		tickOnce(s, sem) // one worker: one check for each tick
+		tickOnce(s, sem)
+	}
+	got := map[domain.MonitorID]int{}
+	for _, spec := range p.specs {
+		got[spec.MonitorID]++
+	}
+	for _, id := range ids {
+		if got[id] != 4 {
+			t.Fatalf("checks for each monitor = %v, want 4 each", got)
+		}
+	}
+}
+
+// TestTickRecordsScheduleLag checks that the lag is the longest one of the pass.
 func TestTickRecordsScheduleLag(t *testing.T) {
 	p := &fakeProbe{}
 	s, clk, st := newTestScheduler(t, 4, p)
+	const iv = 10 * time.Second
 	addMonitor(t, st, "m1", nil)
+	addMonitor(t, st, "m2", nil)
 	sem := make(chan struct{}, s.Workers)
 	tickOnce(s, sem)
-	next := currentSlot("m1", clk.Now(), 10*time.Second) + 1
-	clk.Set(slotStart("m1", next, 10*time.Second).Add(3 * time.Second))
+	clk.Advance(iv)
+	var want time.Duration
+	for _, id := range []domain.MonitorID{"m1", "m2"} {
+		want = max(want, clk.Now().Sub(slotStart(id, currentSlot(id, clk.Now(), iv), iv)))
+	}
 	tickOnce(s, sem)
-	if got := time.Duration(s.Metrics.ScheduleLagNs.Load()); got != 3*time.Second {
-		t.Fatalf("lag = %v, want 3s", got)
+	if got := time.Duration(s.Metrics.ScheduleLagNs.Load()); p.calls() != 2 || got != want {
+		t.Fatalf("lag = %v after %d checks, want %v after 2", got, p.calls(), want)
+	}
+	tickOnce(s, sem) // starts nothing: the lag stays
+	if got := time.Duration(s.Metrics.ScheduleLagNs.Load()); got != want {
+		t.Fatalf("lag = %v after an idle tick, want %v", got, want)
+	}
+}
+
+// TestTickLagCountsWaitingChecks checks that the lag grows while a slow check
+// holds the only worker, although no pass starts a check.
+func TestTickLagCountsWaitingChecks(t *testing.T) {
+	p := &fakeProbe{block: make(chan struct{}), started: make(chan struct{}, 2)}
+	s, clk, st := newTestScheduler(t, 1, p)
+	const iv = 10 * time.Second
+	addMonitor(t, st, "m1", nil)
+	addMonitor(t, st, "m2", nil)
+	sem := make(chan struct{}, s.Workers)
+	ctx := context.Background()
+	s.tick(ctx, sem)
+	clk.Advance(iv)
+	s.tick(ctx, sem)
+	<-p.started
+	waiting := domain.MonitorID("m1")
+	if p.lastSpec().MonitorID == waiting {
+		waiting = "m2"
+	}
+	due := slotStart(waiting, currentSlot(waiting, clk.Now(), iv), iv)
+	clk.Advance(5 * iv)
+	s.tick(ctx, sem)
+	if got, want := time.Duration(s.Metrics.ScheduleLagNs.Load()), clk.Now().Sub(due); got != want {
+		t.Errorf("lag = %v while %s waits, want %v", got, waiting, want)
+	}
+	close(p.block)
+	s.wg.Wait()
+}
+
+// configStore gives the scheduler the lists of a test in place of those of the store.
+type configStore struct {
+	store.Store
+	monitors []domain.Monitor
+	err      error
+}
+
+func (c *configStore) ListMonitors(context.Context) ([]domain.Monitor, error) {
+	return c.monitors, c.err
+}
+
+func TestTickForgetsDeletedMonitors(t *testing.T) {
+	s, _, st := newTestScheduler(t, 4, &fakeProbe{})
+	m1, m2 := addMonitor(t, st, "m1", nil), addMonitor(t, st, "m2", nil)
+	cs := &configStore{Store: st, monitors: []domain.Monitor{m1, m2}}
+	s.Store = cs
+	sem := make(chan struct{}, s.Workers)
+	tickOnce(s, sem)
+	cs.monitors = cs.monitors[1:]
+	tickOnce(s, sem)
+	if _, kept := s.marks["m2"]; len(s.marks) != 1 || !kept {
+		t.Fatalf("marks = %v, want m2 only", s.marks)
+	}
+}
+
+func TestTickReadErrorIsLoggedOnce(t *testing.T) {
+	p := &fakeProbe{}
+	s, clk, st := newTestScheduler(t, 4, p)
+	var log bytes.Buffer
+	s.Log = slog.New(slog.NewTextHandler(&log, nil))
+	cs := &configStore{Store: st, monitors: []domain.Monitor{addMonitor(t, st, "m1", nil)}}
+	s.Store = cs
+	sem := make(chan struct{}, s.Workers)
+	tickOnce(s, sem)
+	cs.err = errors.New("db gone")
+	for range 3 {
+		tickOnce(s, sem)
+	}
+	cs.err = nil
+	clk.Advance(10 * time.Second)
+	tickOnce(s, sem)
+	tickOnce(s, sem)
+	if strings.Count(log.String(), "db gone") != 1 || strings.Count(log.String(), "checks start again") != 1 {
+		t.Fatalf("want one line for the error and one for its end:\n%s", &log)
+	}
+	if p.calls() != 1 {
+		t.Fatalf("checks after the error = %d, want 1", p.calls())
+	}
+}
+
+// TestTickLogsNoErrorAtShutdown cancels the context, as a stop in the middle of
+// a pass does. The read then fails, and that is no fault of the database.
+func TestTickLogsNoErrorAtShutdown(t *testing.T) {
+	s, _, _ := newTestScheduler(t, 1)
+	var log bytes.Buffer
+	s.Log = slog.New(slog.NewTextHandler(&log, nil))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	s.tick(ctx, make(chan struct{}, 1))
+	if log.Len() != 0 {
+		t.Fatalf("a shutdown logged:\n%s", &log)
+	}
+}
+
+// TestBadGroupDoesNotStopChecks puts two groups in a cycle, as only a direct
+// change of the database can. Every monitor must keep running.
+func TestBadGroupDoesNotStopChecks(t *testing.T) {
+	p := &fakeProbe{}
+	s, clk, st := newTestScheduler(t, 4, p)
+	var log bytes.Buffer
+	s.Log = slog.New(slog.NewTextHandler(&log, nil))
+	ctx := context.Background()
+	a, b := domain.GroupID("a"), domain.GroupID("b")
+	putGroup := func(g domain.Group) {
+		t.Helper()
+		if err := st.UpsertGroup(ctx, g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	putGroup(domain.Group{ID: a, Name: "a", ParentID: &b, IntervalNs: int64(30 * time.Second)})
+	putGroup(domain.Group{ID: b, Name: "b", ParentID: &a})
+	addMonitor(t, st, "good", nil)
+	addMonitor(t, st, "in-cycle", func(m *domain.Monitor) { m.PrimaryGroup, m.IntervalNs = b, 0 })
+	sem := make(chan struct{}, s.Workers)
+
+	tickOnce(s, sem)
+	clk.Advance(30 * time.Second)
+	tickOnce(s, sem)
+	if p.calls() != 2 {
+		t.Fatalf("checks = %d, want 2", p.calls())
+	}
+	if _, err := s.RunOnce(ctx, "in-cycle"); err != nil {
+		t.Fatalf("check now: %v", err)
+	}
+	if got := p.lastSpec().Interval; got != 30*time.Second {
+		t.Fatalf("interval = %v, want the 30s of group a", got)
+	}
+	if got := s.Metrics.GroupProblems.Load(); got != 1 {
+		t.Fatalf("group problems = %d, want 1", got)
+	}
+
+	putGroup(domain.Group{ID: b, Name: "b"})
+	tickOnce(s, sem)
+	tickOnce(s, sem)
+	if got := s.Metrics.GroupProblems.Load(); got != 0 {
+		t.Fatalf("group problems after the repair = %d, want 0", got)
+	}
+	if strings.Count(log.String(), "group problem; ") != 1 || strings.Count(log.String(), "group problem is gone") != 1 {
+		t.Fatalf("want one line for the problem and one for its end:\n%s", &log)
+	}
+}
+
+// BenchmarkTick is an idle pass over 1,000 monitors: it reads them from SQLite
+// and starts no check. The daemon does this five times a second.
+func BenchmarkTick(b *testing.B) {
+	s, _, st := newTestScheduler(b, 64)
+	for i := range 1000 {
+		addMonitor(b, st, domain.MonitorID(domain.NewID()), func(m *domain.Monitor) {
+			m.Name = fmt.Sprintf("monitor %d", i)
+			m.Params = map[string]string{"expect_status": "200", "header": "Accept: text/html"}
+			m.Tags = []string{"web"}
+		})
+	}
+	sem := make(chan struct{}, s.Workers)
+	b.ReportAllocs()
+	for b.Loop() {
+		s.tick(context.Background(), sem)
 	}
 }
 

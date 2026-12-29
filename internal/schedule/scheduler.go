@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,8 +26,20 @@ var ErrRunning = errors.New("already running")
 type Metrics struct {
 	ActiveWorkers atomic.Int64
 	MissedWork    atomic.Int64
+	// ScheduleLagNs is the longest time that a check had been due, in the last
+	// pass with a due check. A check that still waits for a worker counts too:
+	// else a stuck pool, which starts nothing, would look healthy.
 	ScheduleLagNs atomic.Int64
 	ProbeStarts   atomic.Int64
+	// GroupProblems counts the bad groups that the last pass worked around.
+	GroupProblems atomic.Int64
+}
+
+// slotMark is the slot a monitor last took. Slot numbers change scale with the
+// interval, so a mark holds for one interval only.
+type slotMark struct {
+	slot     int64
+	interval time.Duration
 }
 
 // Scheduler runs bounded, non-overlapping monitor checks.
@@ -41,13 +54,13 @@ type Scheduler struct {
 
 	mu      sync.Mutex
 	running map[domain.MonitorID]bool
-	// lastSlot is the interval index last fired for each monitor (prevents double-fire).
-	lastSlot map[domain.MonitorID]int64
-	// lastInterval is the interval that lastSlot counts in. Slot numbers change
-	// scale when the interval changes, so a change re-arms the monitor.
-	lastInterval map[domain.MonitorID]time.Duration
-	cancel       context.CancelFunc
-	wg           sync.WaitGroup
+	marks   map[domain.MonitorID]slotMark
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
+
+	// What the log already says, so that a tick does not say it again. Only tick uses these.
+	readFailed    bool
+	groupProblems []string
 
 	// OnStateChange notifies when alert state transitions (incidents / notify).
 	OnStateChange func(ctx context.Context, m domain.Monitor, prev, next domain.CheckState, msg string)
@@ -64,15 +77,14 @@ func New(st store.Store, sp *spool.Spool, probes *probe.Registry, clk clock.Cloc
 		log = slog.Default()
 	}
 	return &Scheduler{
-		Store:        st,
-		Spool:        sp,
-		Probes:       probes,
-		Clock:        clk,
-		Workers:      workers,
-		Log:          log,
-		running:      make(map[domain.MonitorID]bool),
-		lastSlot:     make(map[domain.MonitorID]int64),
-		lastInterval: make(map[domain.MonitorID]time.Duration),
+		Store:   st,
+		Spool:   sp,
+		Probes:  probes,
+		Clock:   clk,
+		Workers: workers,
+		Log:     log,
+		running: make(map[domain.MonitorID]bool),
+		marks:   make(map[domain.MonitorID]slotMark),
 	}
 }
 
@@ -106,96 +118,126 @@ func (s *Scheduler) loop(ctx context.Context) {
 	}
 }
 
+// turn is a check that is due. since is when it became due.
+type turn struct {
+	monitor domain.Monitor
+	eff     domain.EffectiveValue
+	mark    slotMark
+	missed  int64 // slots that ended with no check
+	since   time.Time
+}
+
 func (s *Scheduler) tick(ctx context.Context, sem chan struct{}) {
+	monitors, groups, err := s.readConfig(ctx)
+	if err != nil {
+		if !s.readFailed && ctx.Err() == nil { // a shutdown is no error
+			s.Log.Error("no checks start: cannot read the monitors and groups", "err", err)
+		}
+		s.readFailed = true
+		return
+	}
+	if s.readFailed {
+		s.Log.Info("checks start again: the monitors and groups can be read")
+		s.readFailed = false
+	}
+	tree, problems := policy.TolerantTree(groups)
+	s.reportGroupProblems(problems)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.Clock.Now()
+	due := s.dueTurns(monitors, tree, now)
+	if len(due) == 0 {
+		return
+	}
+	// The longest wait goes first. Else, while the pool is full, the order of
+	// the list decides, and the same monitors wait each time.
+	slices.SortStableFunc(due, func(a, b turn) int { return a.since.Compare(b.since) })
+	s.Metrics.ScheduleLagNs.Store(now.Sub(due[0].since).Nanoseconds())
+	// Only a tick takes workers, so the free ones stay free until the loop below.
+	// The checks that get none keep their marks and their place for the next tick.
+	// They count nothing yet: a slot is missed only when it has ended with no check.
+	for _, t := range due[:min(len(due), cap(sem)-len(sem))] {
+		id := t.monitor.ID
+		sem <- struct{}{}
+		s.running[id] = true
+		s.marks[id] = t.mark
+		s.Metrics.MissedWork.Add(t.missed)
+		s.wg.Go(func() {
+			defer func() {
+				s.mu.Lock()
+				delete(s.running, id)
+				s.mu.Unlock()
+				<-sem
+			}()
+			_ = s.runOne(ctx, t.monitor, t.eff)
+		})
+	}
+}
+
+func (s *Scheduler) readConfig(ctx context.Context) ([]domain.Monitor, []domain.Group, error) {
 	monitors, err := s.Store.ListMonitors(ctx)
 	if err != nil {
-		s.Log.Error("list monitors", "err", err)
-		return
+		return nil, nil, fmt.Errorf("list monitors: %w", err)
 	}
 	groups, err := s.Store.ListGroups(ctx)
 	if err != nil {
-		s.Log.Error("list groups", "err", err)
-		return
+		return nil, nil, fmt.Errorf("list groups: %w", err)
 	}
-	tree, err := policy.NewTree(groups)
-	if err != nil {
-		s.Log.Error("policy tree", "err", err)
-		return
+	return monitors, groups, nil
+}
+
+// reportGroupProblems logs a problem when it appears and when it is gone, not
+// at every tick.
+func (s *Scheduler) reportGroupProblems(problems []string) {
+	for _, p := range problems {
+		if !slices.Contains(s.groupProblems, p) {
+			s.Log.Warn("group problem; the monitors still run", "problem", p)
+		}
 	}
-	now := s.Clock.Now()
+	for _, p := range s.groupProblems {
+		if !slices.Contains(problems, p) {
+			s.Log.Info("group problem is gone", "problem", p)
+		}
+	}
+	s.groupProblems = problems
+	s.Metrics.GroupProblems.Store(int64(len(problems)))
+}
+
+// dueTurns returns the checks that are due now, and makes the marks new: a
+// paused or deleted monitor keeps none. So a resume arms the monitor again, and
+// the paused time is not missed work. The caller holds s.mu.
+func (s *Scheduler) dueTurns(monitors []domain.Monitor, tree *policy.Tree, now time.Time) []turn {
+	old := s.marks
+	s.marks = make(map[domain.MonitorID]slotMark, len(monitors))
+	var due []turn
 	for _, m := range monitors {
 		if m.Paused {
-			// Forget the slot, so that a resume re-arms the monitor and the
-			// paused time does not count as missed work.
-			s.mu.Lock()
-			delete(s.lastSlot, m.ID)
-			s.mu.Unlock()
 			continue
 		}
-		ev := tree.ResolveInterval(m)
-		slot := currentSlot(m.ID, now, ev.Interval)
-		s.mu.Lock()
-		prev, seen := s.lastSlot[m.ID]
-		if !seen || s.lastInterval[m.ID] != ev.Interval || slot < prev {
+		eff := tree.ResolveInterval(m)
+		mark := slotMark{currentSlot(m.ID, now, eff.Interval), eff.Interval}
+		prev, seen := old[m.ID]
+		switch {
+		case !seen || prev.interval != mark.interval || mark.slot < prev.slot:
 			// Arm without firing: first observation comes from CLI/API check or the next slot.
 			// Avoids thundering herd on discover and races with add's immediate check.
 			// Also re-arm when the interval changes (slot numbers change scale) or the
 			// wall clock steps back (the old slot would hold the monitor until it catches up).
-			s.lastSlot[m.ID] = slot
-			s.lastInterval[m.ID] = ev.Interval
-			s.mu.Unlock()
-			continue
+		case mark.slot > prev.slot && s.running[m.ID]:
+			// Still in-flight from prior slot: count skipped slots once, not every tick.
+			s.Metrics.MissedWork.Add(mark.slot - prev.slot)
+		case mark.slot > prev.slot:
+			due = append(due, turn{m, eff, mark, mark.slot - prev.slot - 1, slotStart(m.ID, prev.slot+1, mark.interval)})
+			mark = prev // until it has a worker
 		}
-		if slot == prev {
-			s.mu.Unlock()
-			continue
-		}
-		if s.running[m.ID] {
-			// Still in-flight from prior slot — count skipped slots once, not every tick.
-			s.Metrics.MissedWork.Add(slot - prev)
-			s.lastSlot[m.ID] = slot
-			s.mu.Unlock()
-			continue
-		}
-		missed := slot - prev - 1 // slots that ended with no check
-		s.running[m.ID] = true
-		s.lastSlot[m.ID] = slot
-		s.mu.Unlock()
-
-		select {
-		case sem <- struct{}{}:
-		default:
-			// Pool full: try again on the next tick. Count nothing yet: a slot
-			// counts as missed only when it has ended with no check.
-			s.mu.Lock()
-			delete(s.running, m.ID)
-			s.lastSlot[m.ID] = prev
-			s.mu.Unlock()
-			continue
-		}
-		if missed > 0 {
-			s.Metrics.MissedWork.Add(missed)
-		}
-		s.Metrics.ScheduleLagNs.Store(now.Sub(slotStart(m.ID, slot, ev.Interval)).Nanoseconds())
-
-		mon := m
-		eff := ev
-		s.wg.Add(1)
-		go func() {
-			defer s.wg.Done()
-			defer func() { <-sem }()
-			defer func() {
-				s.mu.Lock()
-				delete(s.running, mon.ID)
-				s.mu.Unlock()
-			}()
-			_ = s.runOne(ctx, mon, eff)
-		}()
+		s.marks[m.ID] = mark
 	}
+	return due
 }
 
 // currentSlot is the interval index for now (after phase offset).
-// The scheduler fires when slot advances past lastSlot — no narrow time window,
+// The scheduler fires when slot advances past the monitor's mark, with no narrow time window,
 // so a 200ms ticker cannot starve monitors whose phase falls between ticks.
 func currentSlot(id domain.MonitorID, now time.Time, interval time.Duration) int64 {
 	if interval <= 0 {
@@ -234,10 +276,7 @@ func (s *Scheduler) RunOnce(ctx context.Context, id domain.MonitorID) (domain.Ob
 	if err != nil {
 		return domain.Observation{}, err
 	}
-	tree, err := policy.NewTree(groups)
-	if err != nil {
-		return domain.Observation{}, err
-	}
+	tree, _ := policy.TolerantTree(groups)
 	ev := tree.ResolveInterval(m)
 
 	s.mu.Lock()
@@ -246,8 +285,7 @@ func (s *Scheduler) RunOnce(ctx context.Context, id domain.MonitorID) (domain.Ob
 		return domain.Observation{}, fmt.Errorf("monitor %s %w", id, ErrRunning)
 	}
 	s.running[id] = true
-	s.lastSlot[id] = currentSlot(id, s.Clock.Now(), ev.Interval)
-	s.lastInterval[id] = ev.Interval
+	s.marks[id] = slotMark{currentSlot(id, s.Clock.Now(), ev.Interval), ev.Interval}
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()

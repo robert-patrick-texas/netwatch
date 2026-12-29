@@ -290,11 +290,20 @@ func TestMethodsAndUnknownPaths(t *testing.T) {
 }
 
 func TestHealthReadyMetrics(t *testing.T) {
-	c, _, _, _ := adminClient(t)
+	c, _, svc, _ := adminClient(t)
+	svc.Scheduler.Metrics.ScheduleLagNs.Store(int64(1500 * time.Millisecond))
+	svc.Scheduler.Metrics.GroupProblems.Store(2)
 	anon := client{t: t, h: c.h}
 	var ready map[string]any
 	if err := json.Unmarshal([]byte(anon.want(200, "GET", "/api/v1/ready", "")), &ready); err != nil || ready["ready"] != true {
 		t.Fatalf("ready: %v %v", ready, err)
+	}
+	var health struct {
+		LagNs         int64 `json:"schedule_lag_ns"`
+		GroupProblems int64 `json:"group_problems"`
+	}
+	if err := json.Unmarshal([]byte(anon.want(200, "GET", "/api/v1/health", "")), &health); err != nil || health.LagNs != 1_500_000_000 || health.GroupProblems != 2 {
+		t.Fatalf("health: %+v %v", health, err)
 	}
 	req := httptest.NewRequest("GET", "/metrics", nil)
 	rec := httptest.NewRecorder()
@@ -303,7 +312,8 @@ func TestHealthReadyMetrics(t *testing.T) {
 	if !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/plain") {
 		t.Fatalf("metrics content type: %q", rec.Header().Get("Content-Type"))
 	}
-	for _, name := range []string{"netwatch_info{version=", "netwatch_spool_full 0", "netwatch_probe_starts_total", "go_goroutines"} {
+	for _, name := range []string{"netwatch_info{version=", "netwatch_spool_full 0", "netwatch_probe_starts_total", "go_goroutines",
+		"netwatch_schedule_lag_seconds 1.5\n", "netwatch_group_problems 2\n"} {
 		if !strings.Contains(body, name) {
 			t.Fatalf("metrics lacks %s:\n%s", name, body)
 		}

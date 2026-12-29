@@ -4,10 +4,13 @@
 
 - Allowed intervals: 10s, 30s, 1m, 5m, 10m, 15m. Default **1m**.
 - Stable phase offset: `fnv64a(monitorID) % interval`, so restarts do not herd. The scheduler looks every 200 ms, so a check can start up to 200 ms after its slot begins.
-- Bounded worker pool (default 64). There is no queue: when every worker is busy, the monitor tries again on the next tick. A slot that ends with no check counts once as **missed work**.
+- Bounded worker pool (default 64). When every worker is busy, a due check waits for a later look. The check that has waited longest goes first, so no monitor starves. A slot that ends with no check counts once as **missed work**. For a check that waits for a worker, the count grows when the check starts at last.
 - Per-check deadline = `min(interval, timeout)`. The timeout is 10 s unless the monitor sets `timeout_ns`. No API, CLI or import field sets `timeout_ns` yet. The HTTP probe also stops each request at 10 s.
 - No overlapping executions of the same monitor: while a check still runs, each slot it overlaps is skipped and counted once as missed work.
-- The scheduler keeps the start lag of the last check (how long after its slot it started). The service does not export it yet.
+- **Schedule lag** is how long the check that has waited longest has been due. The scheduler sets it at each look that finds a due check, also when no worker is free. Health shows it as `schedule_lag_ns`, and `/metrics` as `netwatch_schedule_lag_seconds`, beside missed work. A lag that stays well above 0.2 s, or missed work that grows, means the pool is too small (`--workers`) or the checks are too slow.
+- A spread check holds its worker for most of its interval. Give the pool more workers than there are spread monitors.
+- A monitor with no interval of its own takes the one of the nearest group above it, else the default.
+- **A bad group does not stop the checks.** Every write refuses a cycle of parents, a missing parent and a duplicate group. When the database holds one all the same, netwatch ignores that link to the parent, and every monitor keeps running. A monitor that got its interval through that link runs at the default. The log names the group once, and says once when the problem is gone. Health counts these problems as `group_problems`, and `/metrics` as `netwatch_group_problems`.
 - A monitor runs no check on first sight. It waits for its next slot after a daemon start, an add, a resume, or an interval change. The CLI `check` command (the API's check-now call) runs one at once.
 - No catch-up burst. After a forward clock jump, the monitor runs one check and counts the skipped slots as missed work. After a backward step, it waits for its next slot. Paused time is not missed work.
 - Wall clock UTC for stored timestamps; monotonic clock for RTT/elapsed.

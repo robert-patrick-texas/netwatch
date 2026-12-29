@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,5 +72,29 @@ func TestAddHTTPAndObserve(t *testing.T) {
 	}
 	if rows[0].State != domain.StateHealthy {
 		t.Fatalf("state %s", rows[0].State)
+	}
+}
+
+// TestBadGroupStopsNoReaderAndRefusesWrites puts two groups in a cycle, as only
+// a direct change of the database can.
+func TestBadGroupStopsNoReaderAndRefusesWrites(t *testing.T) {
+	svc, st := setupSvc(t)
+	ctx := context.Background()
+	m := monitor(t, svc, "web")
+	a, b := domain.GroupID("a"), domain.GroupID("b")
+	for _, g := range []domain.Group{{ID: a, Name: "a", ParentID: &b}, {ID: b, Name: "b", ParentID: &a}} {
+		if err := st.UpsertGroup(ctx, g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := svc.ListStatus(ctx)
+	if err != nil || len(rows) != 1 || rows[0].Interval != domain.DefaultInterval {
+		t.Fatalf("status: rows=%+v err=%v", rows, err)
+	}
+	if _, err := svc.Availability(ctx, m.ID, t0, t0.Add(time.Hour)); err != nil {
+		t.Fatalf("availability: %v", err)
+	}
+	if _, err := svc.CreateGroup(ctx, "c", a, 0); err == nil || !strings.Contains(err.Error(), "cycle") {
+		t.Fatalf("a write must name the cycle and refuse: %v", err)
 	}
 }

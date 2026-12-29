@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"runtime"
+	"time"
 
 	"netwatch/internal/buildinfo"
 )
@@ -50,6 +51,11 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) error {
 	fmt.Fprintf(w, "netwatch_active_workers %v\n", h["active_workers"])
 	fmt.Fprintf(w, "# HELP netwatch_missed_work_total Scheduler missed work signals.\n# TYPE netwatch_missed_work_total counter\n")
 	fmt.Fprintf(w, "netwatch_missed_work_total %v\n", h["missed_work"])
+	lag, _ := h["schedule_lag_ns"].(int64)
+	fmt.Fprintf(w, "# HELP netwatch_schedule_lag_seconds Longest time a check had been due, in the last pass with a due check.\n# TYPE netwatch_schedule_lag_seconds gauge\n")
+	fmt.Fprintf(w, "netwatch_schedule_lag_seconds %v\n", time.Duration(lag).Seconds())
+	fmt.Fprintf(w, "# HELP netwatch_group_problems Bad groups that the scheduler works around.\n# TYPE netwatch_group_problems gauge\n")
+	fmt.Fprintf(w, "netwatch_group_problems %v\n", h["group_problems"])
 	fmt.Fprintf(w, "# HELP netwatch_go_sys_bytes Go MemStats.Sys.\n# TYPE netwatch_go_sys_bytes gauge\n")
 	fmt.Fprintf(w, "netwatch_go_sys_bytes %d\n", ms.Sys)
 	fmt.Fprintf(w, "# HELP go_goroutines Number of goroutines.\n# TYPE go_goroutines gauge\n")

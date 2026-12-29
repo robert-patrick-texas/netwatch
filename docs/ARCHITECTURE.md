@@ -28,8 +28,9 @@ and for outage triage.
 - **The daemon owns** scheduling, durable writes, authorization and the configuration.
 - **The clients are thin.** The CLI calls the daemon's API over the Unix socket
   (`NETWATCH_SOCK`) or HTTP (`NETWATCH_URL`). The TUI uses HTTP.
-- **Context:** every probe and database call takes a `context.Context`. The scheduler cancels
-  checks in progress at pause and shutdown. A check's deadline is the smaller of its interval
+- **Context:** every probe and database call takes a `context.Context`. A pause lets a
+  check in progress end. A shutdown cuts a spread check short, and drops the result of a single
+  check in progress. A check's deadline is the smaller of its interval
   and its timeout. The store owns SQL transactions; the spool owns the append log.
 
 ## Entity relationships
@@ -48,7 +49,7 @@ Monitor has AlertState, Pause, Maintenance (independent of collector health)
 
 - **Host** = identity (name, tags). **Endpoint** = resolvable address/URL + IP family preference. **Monitor** = one endpoint + one check type + parameters + primary group.
 - Stable ULIDs survive renames/moves.
-- Policy scalars: monitor override → nearest configured ancestor → global default. Tags: union. Notification destinations: merge with explicit disable/replace (M3). Cycles rejected.
+- Policy scalars: monitor override → nearest configured ancestor → global default. Tags: union. Notification destinations: merge with explicit disable/replace (M3). A write that makes a cycle is refused. A cycle found in the database is cut, so that every monitor keeps running.
 
 ## Measurement (summary)
 

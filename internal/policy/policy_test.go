@@ -64,15 +64,63 @@ func TestNewTreeRejectsBadTrees(t *testing.T) {
 	}
 }
 
-func TestNewTreeCopiesGroups(t *testing.T) {
-	groups := []domain.Group{{ID: "root", IntervalNs: int64(time.Minute)}}
-	tree, err := NewTree(groups)
-	if err != nil {
-		t.Fatal(err)
+// TestTolerantTreeCutsOnlyTheBadLink checks that each group keeps the interval
+// that its good links still give it.
+func TestTolerantTreeCutsOnlyTheBadLink(t *testing.T) {
+	const own, up = 30 * time.Second, 5 * time.Minute
+	root := domain.Group{ID: "root", IntervalNs: int64(up)}
+	cases := []struct {
+		name     string
+		groups   []domain.Group
+		problems []string // a part of each problem, in order
+		want     map[domain.GroupID]time.Duration
+	}{
+		{"good tree", []domain.Group{root, {ID: "z", ParentID: ptrGroup("root")}}, nil,
+			map[domain.GroupID]time.Duration{"z": up}},
+		{"missing parent", []domain.Group{
+			{ID: "a", ParentID: ptrGroup("gone")}, {ID: "b", ParentID: ptrGroup("gone"), IntervalNs: int64(own)},
+			{ID: "c", ParentID: ptrGroup("b")}, root, {ID: "z", ParentID: ptrGroup("root")},
+		}, []string{"(a) has a missing parent (gone)", "(b) has a missing parent (gone)"},
+			map[domain.GroupID]time.Duration{"a": domain.DefaultInterval, "b": own, "c": own, "z": up}},
+		{"cycle of one", []domain.Group{{ID: "a", ParentID: ptrGroup("a")}, root}, []string{"(a) is in a cycle"},
+			map[domain.GroupID]time.Duration{"a": domain.DefaultInterval, "root": up}},
+		// "a" hangs below the cycle and is not part of it: its link is good.
+		{"group below a cycle", []domain.Group{
+			{ID: "a", ParentID: ptrGroup("c")}, {ID: "b", ParentID: ptrGroup("c"), IntervalNs: int64(own)},
+			{ID: "c", ParentID: ptrGroup("b")}, root, {ID: "z", ParentID: ptrGroup("root")},
+		}, []string{"(b) is in a cycle"},
+			map[domain.GroupID]time.Duration{"a": own, "b": own, "c": own, "z": up}},
+		{"duplicate", []domain.Group{root, {ID: "root", IntervalNs: int64(own)}}, []string{"(root) is a duplicate"},
+			map[domain.GroupID]time.Duration{"root": up}},
 	}
+	for _, c := range cases {
+		tree, problems := TolerantTree(c.groups)
+		if len(problems) != len(c.problems) {
+			t.Errorf("%s: problems = %q, want %q", c.name, problems, c.problems)
+			continue
+		}
+		for i, want := range c.problems {
+			if !strings.Contains(problems[i], want) {
+				t.Errorf("%s: problem %q lacks %q", c.name, problems[i], want)
+			}
+		}
+		for g, want := range c.want {
+			if got := tree.ResolveInterval(domain.Monitor{PrimaryGroup: g}).Interval; got != want {
+				t.Errorf("%s: group %s: interval %v, want %v", c.name, g, got, want)
+			}
+		}
+	}
+}
+
+func TestTreeCopiesGroups(t *testing.T) {
+	groups := []domain.Group{{ID: "root", IntervalNs: int64(time.Minute)}, {ID: "a", ParentID: ptrGroup("gone")}}
+	tree, _ := TolerantTree(groups)
 	groups[0].IntervalNs = int64(10 * time.Second)
 	if tree.Groups["root"].IntervalNs != int64(time.Minute) {
 		t.Fatal("tree must not share the caller's slice")
+	}
+	if tree.Groups["a"].ParentID != nil || groups[1].ParentID == nil {
+		t.Fatal("the link must be cut in the tree, and stay in the caller's list")
 	}
 }
 

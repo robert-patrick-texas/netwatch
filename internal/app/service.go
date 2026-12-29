@@ -156,10 +156,7 @@ func (s *Service) ListStatus(ctx context.Context) ([]StatusRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	tree, err := policy.NewTree(groups)
-	if err != nil {
-		return nil, err
-	}
+	tree, _ := policy.TolerantTree(groups)
 	eps, err := s.Store.ListEndpoints(ctx)
 	if err != nil {
 		return nil, err
@@ -238,10 +235,7 @@ func (s *Service) Availability(ctx context.Context, id domain.MonitorID, from, t
 	if err != nil {
 		return domain.AvailabilityReport{}, err
 	}
-	tree, err := policy.NewTree(groups)
-	if err != nil {
-		return domain.AvailabilityReport{}, err
-	}
+	tree, _ := policy.TolerantTree(groups)
 	ev := tree.ResolveInterval(m)
 	staleAfter := ev.Interval * time.Duration(domain.DefaultStaleMult)
 	var maint, paused []avail.TimeRange
@@ -428,7 +422,9 @@ func (s *Service) Health(ctx context.Context) map[string]any {
 	if s.Scheduler != nil {
 		out["active_workers"] = s.Scheduler.Metrics.ActiveWorkers.Load()
 		out["missed_work"] = s.Scheduler.Metrics.MissedWork.Load()
+		out["schedule_lag_ns"] = s.Scheduler.Metrics.ScheduleLagNs.Load()
 		out["probe_starts"] = s.Scheduler.Metrics.ProbeStarts.Load()
+		out["group_problems"] = s.Scheduler.Metrics.GroupProblems.Load()
 	}
 	return out
 }
