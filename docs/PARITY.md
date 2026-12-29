@@ -6,7 +6,7 @@ needs, and a route with no access test fails the tests.
 
 | Operation · CLI · Web UI · TUI · HTTP API · Notes |
 |---|
-| **List status** · **CLI:** `status` · **Web UI:** live SSE + table · **TUI:** yes<br>**HTTP API:** `GET /api/v1/status` (or `GET /api/v1/monitors`)<br>**Notes:** TUI: `/` filters by name or target. Each row has the monitor's `group`, its `tags` with those of its groups, and `recent`: the outcomes of its last 30 checks, oldest first |
+| **List status** · **CLI:** `status` · **Web UI:** live SSE + table · **TUI:** yes<br>**HTTP API:** `GET /api/v1/status` (or `GET /api/v1/monitors`)<br>**Notes:** TUI: `/` filters by name or target. Each row has the monitor's `group`, its `tags` with those of its groups, and `recent`: the outcomes of its last 30 checks, oldest first. `not_run` is a check that netwatch itself could not run: it says nothing about the target |
 | **Add monitor** · **CLI:** `add` · **Web UI:** form · **TUI:** —<br>**HTTP API:** `POST /api/v1/monitors`<br>**Notes:** types: http/icmp/tcp/tls/dns/ssh; `interval` and `timeout` in nanoseconds. What is left out gets its default |
 | **Show settings** · **CLI:** `show` · **Web UI:** monitor page · **TUI:** —<br>**HTTP API:** `GET /api/v1/monitors/:id/config`<br>**Notes:** `interval` 0 is the group's, `timeout` 0 is the default; secrets read `***` |
 | **Edit monitor** · **CLI:** `edit` · **Web UI:** form · **TUI:** —<br>**HTTP API:** `PATCH /api/v1/monitors/:id`<br>**Notes:** only the fields sent change, from the next check on. `params` replaces every parameter, and `***` keeps the stored value; the CLI changes only the parameters given. The type cannot change. When the target moves to another server, the secrets must be entered again: see "Secrets" |

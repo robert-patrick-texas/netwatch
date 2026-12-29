@@ -570,7 +570,7 @@ func TestStatusRows(t *testing.T) {
 	for i := range 32 {
 		o := domain.Observation{
 			ID: domain.ObservationID(domain.NewID()), MonitorID: m.ID, FinishedAt: now.Add(time.Duration(i-32) * time.Second),
-			Outcome: domain.OutcomeOK, RTTsNs: []int64{int64(i)}, Message: "last", CollectorSelf: i == 31,
+			Outcome: domain.OutcomeOK, RTTsNs: []int64{int64(i), int64(i) + 4}, Message: "last", CollectorSelf: i == 31,
 		}
 		if i == 2 || i == 31 {
 			o.Outcome = domain.OutcomeTimeout
@@ -593,11 +593,11 @@ func TestStatusRows(t *testing.T) {
 		t.Errorf("group and tags: %q %q %v", r.GroupID, r.Group, r.Tags)
 	}
 	want := slices.Repeat([]domain.Outcome{domain.OutcomeOK}, 30) // the last 30, oldest first
-	want[0], want[29] = domain.OutcomeTimeout, domain.OutcomeTimeout
+	want[0], want[29] = domain.OutcomeTimeout, domain.OutcomeNotRun
 	if !slices.Equal(r.Recent, want) {
 		t.Errorf("recent: %v", r.Recent)
 	}
-	if r.LastRTTNs != 31 || r.Message != "last" || r.LastOutcome != domain.OutcomeTimeout || r.Target != "192.0.2.1:1" {
+	if r.LastRTTNs != 33 || r.Message != "last" || r.LastOutcome != domain.OutcomeTimeout || r.Target != "192.0.2.1:1" {
 		t.Errorf("last check: %+v", r)
 	}
 	if !r.CollectorDegraded || rows[idle.ID].CollectorDegraded {

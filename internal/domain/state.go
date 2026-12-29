@@ -25,6 +25,11 @@ const (
 	OutcomeTimeout  Outcome = "timeout"
 	OutcomeError    Outcome = "error"
 	OutcomeDegraded Outcome = "degraded"
+
+	// OutcomeNotRun stands in Latest.Recent for a check that netwatch itself could
+	// not run (CollectorSelf). It says nothing about the target. The stored result
+	// of such a check has another outcome, mostly OutcomeError.
+	OutcomeNotRun Outcome = "not_run"
 )
 
 // CheckType identifies the probe implementation.

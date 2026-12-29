@@ -102,7 +102,7 @@ func (s *sqlStore) DeleteGroup(ctx context.Context, id domain.GroupID) error {
 			return err
 		}
 		if domain.GroupInUse(id, groups, monitors) {
-			return fmt.Errorf("group %s: %w", id, ErrGroupInUse)
+			return ErrGroupInUse
 		}
 		if err := found(c.exec(ctx, `DELETE FROM groups WHERE id=?`, id)); err != nil {
 			return fmt.Errorf("group %s: %w", id, err)

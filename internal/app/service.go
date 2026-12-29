@@ -55,7 +55,7 @@ type StatusRow struct {
 	IntervalSource    string            `json:"interval_source"`
 	Paused            bool              `json:"paused"`
 	Maintenance       bool              `json:"maintenance"`
-	LastRTTNs         int64             `json:"last_rtt_ns,omitempty"`
+	LastRTTNs         int64             `json:"last_rtt_ns,omitempty"` // the mean of the replies to the last check
 	JitterNs          int64             `json:"jitter_ns,omitempty"`
 	SpreadN           int               `json:"spread_n,omitempty"`
 	Message           string            `json:"message,omitempty"`
@@ -144,12 +144,13 @@ func (s *Service) ListStatus(ctx context.Context) ([]StatusRow, error) {
 		if g := tree.Groups[m.PrimaryGroup]; g != nil {
 			row.Group = g.Name
 		}
-		if len(last.RTTsNs) > 0 {
-			row.LastRTTNs = last.RTTsNs[0]
+		for _, rtt := range last.RTTsNs {
+			row.LastRTTNs += rtt
 		}
+		row.LastRTTNs /= max(1, int64(len(last.RTTsNs)))
 		// A check that could not run leaves no state, only its result.
-		if n := len(last.Recent); n > 0 && st.LastAt.IsZero() {
-			row.LastOutcome, row.LastAt = last.Recent[n-1], last.FinishedAt
+		if len(last.Recent) > 0 && st.LastAt.IsZero() {
+			row.LastOutcome, row.LastAt = last.Outcome, last.FinishedAt
 		}
 		rows = append(rows, row)
 	}

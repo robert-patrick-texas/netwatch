@@ -50,11 +50,12 @@ type EffectiveValue struct {
 type Latest struct {
 	MonitorID     MonitorID
 	FinishedAt    time.Time
+	Outcome       Outcome
 	Message       string
 	RTTsNs        []int64
 	JitterNs      int64
 	CollectorSelf bool
-	Recent        []Outcome // oldest first; the last one is that of this result
+	Recent        []Outcome // oldest first, up to this result; OutcomeNotRun for each with CollectorSelf
 }
 
 // maxMessage is how many characters of a message are kept. Each row of the status

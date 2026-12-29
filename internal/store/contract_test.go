@@ -479,9 +479,9 @@ func caseListLatest(t *testing.T, st fullStore) {
 	got, err := st.ListLatest(ctx, 3)
 	must(t, err)
 	want := []domain.Latest{
-		{MonitorID: "m1", FinishedAt: base.Add(3 * time.Minute), Message: "slow, very", RTTsNs: []int64{7, 8}, JitterNs: 9, CollectorSelf: true,
-			Recent: []domain.Outcome{domain.OutcomeDegraded, domain.OutcomeFail, domain.OutcomeTimeout}},
-		{MonitorID: "m2", FinishedAt: base.Add(time.Hour), Recent: []domain.Outcome{domain.OutcomeOK}},
+		{MonitorID: "m1", FinishedAt: base.Add(3 * time.Minute), Outcome: domain.OutcomeTimeout, Message: "slow, very", RTTsNs: []int64{7, 8}, JitterNs: 9, CollectorSelf: true,
+			Recent: []domain.Outcome{domain.OutcomeDegraded, domain.OutcomeFail, domain.OutcomeNotRun}},
+		{MonitorID: "m2", FinishedAt: base.Add(time.Hour), Outcome: domain.OutcomeOK, Recent: []domain.Outcome{domain.OutcomeOK}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("latest = %+v\nwant     %+v", got, want)
@@ -738,6 +738,19 @@ func caseApplyObservationOnce(t *testing.T, st fullStore) {
 	must(t, err)
 	if len(w) != 1 || w[0].SampleCount != 2 {
 		t.Errorf("15m = %+v, want SampleCount 2", w)
+	}
+	// A check that netwatch could not run is stored, but the target lost nothing.
+	o4 := obsAt("o4", "m1", base.Add(40*time.Second))
+	o4.Outcome, o4.OK, o4.CollectorSelf = domain.OutcomeError, 0, true
+	if got, err := st.ApplyObservation(ctx, o4); err != nil || !got {
+		t.Fatalf("o4: inserted = %v, err = %v", got, err)
+	}
+	for _, kind := range []domain.BucketKind{domain.Bucket1m, domain.Bucket15m} {
+		got, err := st.ListBuckets(ctx, "m1", kind, s15, e15)
+		must(t, err)
+		if len(got) != 1 || got[0].SampleCount != 2 || got[0].Lost != 0 {
+			t.Errorf("%s = %+v, want SampleCount 2 and no loss", kind, got)
+		}
 	}
 }
 

@@ -244,7 +244,8 @@ func caseDeleteGroup(t *testing.T, st fullStore) {
 	}
 	must(t, st.UpsertMonitor(ctx, domain.Monitor{ID: "m1", EndpointID: "e1", PrimaryGroup: "a1", DisplayGroups: []domain.GroupID{"shown"}}))
 	for id, why := range map[domain.GroupID]string{"a": "holds a group", "a1": "holds a monitor", "shown": "shows a monitor"} {
-		if err := st.DeleteGroup(ctx, id); !errors.Is(err, store.ErrGroupInUse) {
+		// The user reads this text, so it holds no ID.
+		if err := st.DeleteGroup(ctx, id); !errors.Is(err, store.ErrGroupInUse) || err.Error() != store.ErrGroupInUse.Error() {
 			t.Errorf("group %s %s: %v, want ErrGroupInUse", id, why, err)
 		}
 	}

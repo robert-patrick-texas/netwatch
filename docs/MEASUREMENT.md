@@ -24,6 +24,7 @@
 - **Partial window on shutdown:** attempted probes are stored; the rest count as `never_attempted`. A probe that shutdown cuts short counts as never attempted, not as a timeout. A window that shutdown cuts short before any probe finished is not stored.
 - **Spread outcome:** all probes OK → `ok` (`degraded` if any probe reported degraded). Some lost → `degraded`. None OK → `timeout` if every probe timed out, else `fail`.
 - Fields: `sent`, `ok`, `timeouts`, `never_attempted`, `rtts_ns[]` (successful only). A failed or timed-out probe has no RTT.
+- **One latency for a check:** the status list (`last_rtt_ns`), the CLI and the web UI show the mean of the successful RTTs. The history keeps each one.
 - Jitter: RFC 3550 interarrival jitter over successful RTTs, stored as `jitter_ns`.
   Estimator: `J += (|D(i-1,i)| - J) / 16` where `D` is the difference of successive RTT samples (integer nanoseconds). RFC 3550 uses one-way transit times; netwatch uses RTTs. A single probe has no jitter.
 
@@ -43,7 +44,7 @@ Each monitor has a type, a target and optional string parameters.
 - **http:** names itself `netwatch/<version>` in `User-Agent`; the `header` parameter can set another name. Follows up to 5 redirects. On a redirect to another host or port, or from https to http, it drops `Authorization`, `Cookie` and the `header` parameter.
 - **tls:** `degraded` when the leaf certificate expires in fewer than `warn_days`; `fail` when it has expired. Only the leaf certificate's date is checked.
 - **ssh:** the first line from the server must start with `SSH-`, and end within 1,024 bytes. The probe does not log in.
-- **icmp:** IPv4 echo only; an IPv6 target is an error. It needs the unprivileged ping socket (the daemon's group inside `net.ipv4.ping_group_range`) or `CAP_NET_RAW`. Without either, the check is a collector error, which does not change the monitor's state.
+- **icmp:** IPv4 echo only; an IPv6 target is an error. It needs the unprivileged ping socket (the daemon's group inside `net.ipv4.ping_group_range`) or `CAP_NET_RAW`. Without either, the check is a collector error, which does not change the monitor's state. The web UI says "Could not run", and does not count it as failed.
 - **IP family:** only `icmp` uses the monitor's `ip_family`. The other checks store it and take any address.
 - **The message** of a result is one line of 500 characters at most. Control characters are taken out: a target can send any text.
 - `timeout` means the deadline passed (connect, handshake, banner or answer); `fail` means the target answered wrongly or refused; `error` means the check could not run as configured.
@@ -134,7 +135,7 @@ Loss example (spread 5): sent=5, ok=3, timeouts=2 → loss=40%, RTTs for 3 succe
 - The store keeps each pause and each maintenance window with its start and end, for **400 days** after it ends. 0.1.0 kept only the current one: an upgrade takes the time of the monitor's last change as its start.
 - A bucket keeps sent, OK and lost counts, the RTT sum, min and max, the sample count, and a log2 histogram of 64 slots.
 - Mean = RTT sum / OK; loss = lost / sent. A zero divisor gives 0. P50, P90 and P95 come from the histogram, from successful replies only. Each is the midpoint of its slot, so it is within a factor of 2 of the true value.
-- Each stored observation adds to its 1-minute bucket. When the 15-minute bucket of that window already exists, the write adds to it too, in the same transaction. A late write after compaction therefore still counts.
+- Each stored observation adds to its 1-minute bucket, but a collector error does not: the target lost nothing. When the 15-minute bucket of that window already exists, the write adds to it too, in the same transaction. A late write after compaction therefore still counts.
 - Each hour the daemon runs the retention job. It reclaims the spool, and then purges old rows. Before it deletes 1-minute buckets, it builds the 15-minute bucket of each window that ended 2 minutes ago or more and has none. So a downtime longer than 30 days loses no 15-minute history. It never builds a bucket again that is there already.
 - A result that waited in the spool counts as a new one does, once, with the time of its check: in the history, the buckets, the availability, the alert state and the incidents (see `docs/SPOOL.md`).
 - The SQLite store keeps times as fixed-width UTC text, so text order is time order. PostgreSQL keeps `TIMESTAMPTZ`, with microsecond precision. Text sorts in byte order on both (`COLLATE "C"` on PostgreSQL).

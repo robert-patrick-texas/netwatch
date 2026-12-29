@@ -52,11 +52,13 @@ SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?`, `ON CONFLICT(id) DO NOTHING`,
 
 // ApplyObservation stores obs and, only when obs is new, adds it to its 1m
 // bucket. It is one transaction, so an observation that is already stored
-// changes nothing: the buckets count each one once. It reports whether obs was new.
+// changes nothing: the buckets count each one once. A check that netwatch itself
+// could not run says nothing about the target, so it changes no bucket. It
+// reports whether obs was new.
 func (s *sqlStore) ApplyObservation(ctx context.Context, obs domain.Observation) (bool, error) {
 	var isNew bool
 	err := s.tx(ctx, func(ctx context.Context, c conn) (err error) {
-		if isNew, err = insertObservation(ctx, c, obs); err != nil || !isNew {
+		if isNew, err = insertObservation(ctx, c, obs); err != nil || !isNew || obs.CollectorSelf {
 			return err
 		}
 		start, end := rollup.Align1m(obs.FinishedAt)
@@ -90,13 +92,14 @@ func (s *sqlStore) ListLatest(ctx context.Context, n int) ([]domain.Latest, erro
 	const last = ` FROM observations WHERE monitor_id=m.id ORDER BY finished_at DESC, id COLLATE "C" DESC LIMIT `
 	return list(ctx, s.c, func(r scanner) (l domain.Latest, err error) {
 		var recent string
-		err = r.Scan(&l.MonitorID, timeCol(&l.FinishedAt), &l.Message, jsonCol(&l.RTTsNs), &l.JitterNs, &l.CollectorSelf, &recent)
+		err = r.Scan(&l.MonitorID, timeCol(&l.FinishedAt), &l.Outcome, &l.Message, jsonCol(&l.RTTsNs), &l.JitterNs, &l.CollectorSelf, &recent)
 		for o := range strings.SplitSeq(recent, ",") {
 			l.Recent = append(l.Recent, domain.Outcome(o))
 		}
 		return l, err
-	}, `SELECT m.id, o.finished_at, o.message, o.rtts_ns, COALESCE(o.jitter_ns,0), o.collector_self,
-(SELECT string_agg(outcome, ',' ORDER BY finished_at, id COLLATE "C") FROM (SELECT outcome, finished_at, id`+last+`?) r)
+	}, `SELECT m.id, o.finished_at, o.outcome, o.message, o.rtts_ns, COALESCE(o.jitter_ns,0), o.collector_self,
+(SELECT string_agg(CASE WHEN collector_self THEN '`+string(domain.OutcomeNotRun)+`' ELSE outcome END, ',' ORDER BY finished_at, id COLLATE "C")
+FROM (SELECT outcome, collector_self, finished_at, id`+last+`?) r)
 FROM monitors m JOIN observations o ON o.id=(SELECT id`+last+`1) ORDER BY m.id COLLATE "C"`, n)
 }
 
