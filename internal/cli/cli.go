@@ -13,6 +13,7 @@ import (
 
 	"netwatch/internal/backup"
 	"netwatch/internal/buildinfo"
+	"netwatch/internal/config"
 	"netwatch/internal/update"
 )
 
@@ -111,7 +112,7 @@ Usage:
   %[1]s group edit <group> [--name N] [--parent G] [--interval 1m] [--tags a,b]
   %[1]s group delete <group>
   %[1]s token create --name N --role viewer|operator|admin
-  %[1]s import [--preview] <file.yaml|json>
+  %[1]s import [--preview] [--json] <file.yaml|json>
   %[1]s status-page create --slug S --title T [--public] [--monitors id,id]
   %[1]s backup --data-dir DIR --out FILE.tgz
   %[1]s restore --data-dir DIR --from FILE.tgz [--force]
@@ -186,9 +187,10 @@ func cmdToken(args []string) int {
 }
 
 func cmdImport(args []string) int {
-	const use = "import [--preview] <file.yaml|json>"
+	const use = "import [--preview] [--json] <file.yaml|json>"
 	fs := newFlags("import")
 	preview := fs.Bool("preview", false, "say what the import would do, and change nothing")
+	asJSON := fs.Bool("json", false, "print the whole answer as JSON")
 	files, err := parseArgs(fs, args)
 	if err != nil {
 		return usage(use)
@@ -209,19 +211,27 @@ func cmdImport(args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	fmt.Fprintln(stdout, string(b))
-	// The daemon answers 200 even when some rows fail, so count them here.
 	var rep struct {
-		Results []struct {
-			Action string `json:"action"`
-		} `json:"results"`
+		Results []config.RowResult `json:"results"`
 	}
-	_ = json.Unmarshal(b, &rep)
+	if err := decode(b, &rep); err != nil {
+		return fail(err)
+	}
+	if *asJSON {
+		fmt.Fprintln(stdout, string(b))
+	}
+	// The daemon answers 200 even when some rows fail, so count them here.
 	failed := 0
 	for _, r := range rep.Results {
 		if r.Action == "error" {
 			failed++
 		}
+		if !*asJSON {
+			fmt.Fprintln(stdout, strings.TrimSpace(fmt.Sprintf("%-6s  %-7s  %s  %s", r.Action, r.Kind, r.Key, r.Message)))
+		}
+	}
+	if *preview && !*asJSON {
+		fmt.Fprintln(stdout, "This was a preview: nothing is changed.")
 	}
 	if failed > 0 {
 		return fail(fmt.Errorf("%d of %d rows failed", failed, len(rep.Results)))

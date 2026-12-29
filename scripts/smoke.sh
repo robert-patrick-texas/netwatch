@@ -211,7 +211,7 @@ monitors:
     target: http://127.0.0.1:${FIX_PORT}/
     interval: 15m
 YAML
-"$BIN" import --preview "$DATA/nw-import.yaml" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("preview"); assert d["results"][0]["action"]=="create"; print("import preview ok")'
+"$BIN" import --preview --json "$DATA/nw-import.yaml" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("preview"); assert d["results"][0]["action"]=="create"; print("import preview ok")'
 
 echo "== M4 ready + metrics + backup/restore + sock CLI =="
 curl -sf "$NETWATCH_URL/api/v1/ready" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("ready") is True'

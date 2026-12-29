@@ -247,26 +247,33 @@ func TestImportExampleFile(t *testing.T) {
 		return m
 	}
 
-	p := run("import", "--preview", example)
+	p := run("import", "--preview", "--json", example)
 	if !p.Preview || actions(p)["create"] != 4 || len(p.Results) != 4 {
 		t.Fatalf("preview: %+v", p)
 	}
 	if rows := statusRows(t); len(rows) != 0 {
 		t.Fatalf("preview created monitors: %+v", rows)
 	}
-	first := run("import", example)
+	first := run("import", "--json", example)
 	if first.Preview || actions(first)["create"] != 4 {
 		t.Fatalf("first import: %+v", first)
 	}
 	if rows := statusRows(t); len(rows) != 3 {
 		t.Fatalf("want 3 monitors after import, got %d", len(rows))
 	}
-	second := run("import", example)
+	second := run("import", example, "--json")
 	if actions(second)["skip"] != 4 {
 		t.Fatalf("second import should skip every row: %+v", second)
 	}
 	if rows := statusRows(t); len(rows) != 3 {
 		t.Fatalf("second import changed the monitors: %d", len(rows))
+	}
+
+	// Without --json there is a line for each row, for a person to read.
+	code, out, _ := runCLI(t, "import", "--preview", example)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if code != ExitOK || len(lines) != 5 || !strings.HasPrefix(lines[0], "skip    group    ") || !strings.HasSuffix(lines[0], "  exists") || !strings.Contains(lines[4], "nothing is changed") {
+		t.Fatalf("import as text: %d\n%s", code, out)
 	}
 }
 
@@ -284,7 +291,7 @@ func TestImportFailures(t *testing.T) {
 	// A row the daemon rejects: the daemon answers 200, the CLI must not exit 0.
 	bad := write("bad.yaml", "monitors:\n  - name: slow\n    type: tcp\n    target: 192.0.2.1:22\n    interval: 7s\n")
 	code, out, errs := runCLI(t, "import", bad)
-	if code != ExitFailed || !strings.Contains(out, `"error"`) || !strings.Contains(errs, "1 of 1 rows failed") {
+	if code != ExitFailed || !strings.Contains(out, "error   monitor  slow|tcp|192.0.2.1:22  invalid interval 7s") || !strings.Contains(errs, "1 of 1 rows failed") {
 		t.Fatalf("import with a bad row: %d %q %q", code, out, errs)
 	}
 	// A document the daemon cannot parse.
