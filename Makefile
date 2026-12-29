@@ -20,7 +20,7 @@ build:         ## bin/netwatch, with the version from VERSION
 	go build -ldflags "-X netwatch/internal/buildinfo.Version=$(VERSION)" -o bin/$(BINARY) ./cmd/netwatch
 
 static:        ## bin/netwatch, static (CGO off), as the packages ship it
-	CGO_ENABLED=0 go build -ldflags "-s -w -X netwatch/internal/buildinfo.Version=$(VERSION)" -o bin/$(BINARY) ./cmd/netwatch
+	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X netwatch/internal/buildinfo.Version=$(VERSION)" -o bin/$(BINARY) ./cmd/netwatch
 	@file bin/$(BINARY) || true
 	@ldd bin/$(BINARY) 2>&1 || true
 

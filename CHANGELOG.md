@@ -156,6 +156,7 @@ from 0.1.0 keeps all data. Read "Changed" first if you have scripts that use the
 - **The daemon stops at once.** It no longer waits for the timeout of a check, for a notification
   channel, or for a PostgreSQL lock at its start.
 - **The log** names a database that cannot be read once, not five times a second.
+- **The released files** no longer hold folder names of the computer that built them.
 - **Docs:** the table in `docs/PARITY.md` has one column, a row for each operation, so GitHub
   shows it whole. Two rows were wrong there: "Pause / resume" had its values in the wrong
   columns, and "Buckets" lost its default time.

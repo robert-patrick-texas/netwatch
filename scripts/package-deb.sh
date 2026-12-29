@@ -11,6 +11,10 @@ fi
 VERSION="${VERSION:-dev}"
 export VERSION
 make static VERSION="$VERSION"
+if grep -aqF -e "$(go env GOMODCACHE)" -e "$ROOT/" bin/netwatch; then
+  echo "bin/netwatch holds paths of this computer: build it with -trimpath" >&2
+  exit 1
+fi
 chmod +x deploy/deb/postinst deploy/deb/prerm
 mkdir -p dist
 NFPM_IMAGE="${NFPM_IMAGE:-goreleaser/nfpm:v2.49.2}"
