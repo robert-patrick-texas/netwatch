@@ -376,6 +376,14 @@ step("a monitor's page has no hole and no late answer, and a broken address says
   await page.goto(HOME);
 });
 
+step("the target has room at every width", async () => {
+  for (const width of [768, 1080, 1081, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    const room = await page.locator(".monitor .target").first().evaluate((el) => el.clientWidth);
+    assert.ok(room >= 180, `${room}px in a window of ${width}px`);
+  }
+});
+
 step("a phone shows all of it with no sideways scroll", async () => {
   await page.setViewportSize({ width: 390, height: 844 });
   for (const hash of ["#/", "#/groups"]) {

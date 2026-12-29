@@ -1,53 +1,129 @@
 # netwatch
 
-Single-binary Linux network availability monitor: daemon, CLI, terminal UI (it works over SSH), and embedded web UI.
+netwatch checks your servers and services over the network, keeps the results, and tells you
+when one goes down. It is one Linux executable: the daemon, the web UI, the command line and
+a terminal UI.
 
-**License:** Apache-2.0.  
-**Status:** 0.1.0, the first release. See `CHANGELOG.md`, `docs/ROADMAP.md`, `docs/INSTALL.md` and `docs/PARITY.md`.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.png">
+  <img src="docs/images/overview-light.png" alt="The overview: a count for each state, the problems first, then each group with its monitors, their last 30 checks and their latency">
+</picture>
 
-## Quick start
+## What it does
+
+- **Checks:** HTTP, ping (ICMP), TCP, TLS certificates, DNS and SSH, every 10 seconds to 15
+  minutes.
+- **States you can trust:** a monitor is down only after several failures in a row. Time with
+  no data is unknown: it never counts as up or as down.
+- **History:** latency charts, incidents, and availability for the last 24 hours, 7 days and 30
+  days. Pauses and maintenance windows do not count against it.
+- **Notifications:** webhook, ntfy, Slack, Discord, Telegram and email. You set them up through
+  the API.
+- **Status pages:** a public page shows the name and state of each monitor that you choose, and
+  no addresses.
+- **Access:** tokens with three roles (viewer, operator, admin), and TLS built in or from a
+  reverse proxy.
+- **Storage:** SQLite, with nothing to set up, or PostgreSQL. Each result goes to a spool on disk
+  first, so results wait there while the database is away.
+- **Automation:** a REST API with live updates, import from YAML or JSON, and Prometheus metrics.
+
+## Start in five minutes
+
+You need Linux, `make` and Go 1.27 or newer. In a copy of this repository, build netwatch and
+start it:
 
 ```bash
 make build
-./bin/netwatch daemon --data-dir ./data --http 127.0.0.1:19850
-# also listens on ./data/netwatch.sock (same-UID peer = admin)
-
-export NETWATCH_URL=http://127.0.0.1:19850
-# or: export NETWATCH_SOCK=./data/netwatch.sock
-./bin/netwatch add --name local-web --type http --target http://127.0.0.1:19850/api/v1/health
-./bin/netwatch status
-./bin/netwatch token create --name admin --role admin
-export NETWATCH_TOKEN=nw_…
+./bin/netwatch daemon --data-dir ./data
 ```
 
-TLS: `--tls-self-signed` / `--tls-cert`+`--tls-key` / `--acme-domain`.  
-Change a monitor: `netwatch show|edit|delete <monitor-id>`; its groups: `netwatch group list|add|edit|delete`.  
-Backup: `netwatch backup --data-dir ./data --out backup.tgz`.  
-Update: `netwatch update --check-only`.
-
-Probe types: `http`, `icmp`, `tcp`, `tls`, `dns`, `ssh`.  
-Public status pages: `status-page create --slug ops --title Ops --public --monitors <id>` → `/status/ops`.
-
-## Build
+Leave it running. In a second terminal, add the monitors of the pictures on this page: well-known
+public services such as Google, Cloudflare and Microsoft 365. (`import --preview` says what an
+import would do, and changes nothing.)
 
 ```bash
-make check      # gofmt, go vet, every test with the race detector
-make test-pg    # the store's tests on a local PostgreSQL too
-make smoke      # the daemon, then the CLI and API against it
-make dist       # the release files in dist/, with SHA256SUMS
-make help       # every target
-./scripts/bench.sh    # scaled profile; BENCH_N=1000 for full
+./bin/netwatch import examples/public-services.yaml
+./bin/netwatch status
 ```
 
-The rules for changing it are in `AGENTS.md`.
+Open <http://127.0.0.1:19850/>. A monitor is unknown until its first check. That takes up to a
+minute here, and up to five for the US government group.
+
+Add a monitor of your own, on the page or here. This one is checked at once:
+
+```bash
+./bin/netwatch add --name my-site --type http --target https://example.com/ --interval 1m
+```
+
+netwatch listens on this computer only, and has not asked for a token yet. As soon as you make the
+first token, the page and every command need one:
+
+```bash
+./bin/netwatch token create --name me --role admin
+export NETWATCH_TOKEN=nw_...   # the "secret" that the command printed
+./bin/netwatch status
+```
+
+To start again from nothing, stop the daemon with Ctrl+C and delete the directory `data`. To
+install netwatch as a service, from a package or in a container, read
+[docs/INSTALL.md](docs/INSTALL.md).
+
+## A tour
+
+### One monitor
+
+Its availability, its latency over 2 hours to 30 days, its last checks, its incidents and its
+settings. "Check now" runs a check at once. "Maintenance" goes on measuring, but sends no
+notifications.
+
+![The page of one monitor: three availability figures, the latency chart, the recent checks and the incidents](docs/images/monitor.png)
+
+### Change it
+
+Every setting has a field, and only the type is fixed. A change takes effect at the next check,
+and the history stays. A viewer sees the same pages without the buttons.
+
+<img src="docs/images/edit.png" width="440" alt="The form that edits a monitor: name, type, target, group, interval and tags">
+
+### On a phone
+
+The same page fits a small screen. It has light and dark themes, and one with high contrast.
+
+<img src="docs/images/phone.png" width="300" alt="The overview on a phone, with one block for each monitor">
+
+### A public status page
+
+Anyone can open this page, with no token. It needs the IDs of the monitors, which `jq` takes from
+the status here:
+
+```bash
+ids=$(./bin/netwatch status --json | jq -r 'map(.monitor_id) | join(",")')
+./bin/netwatch status-page create --slug services --title "Public services" --public --monitors "$ids"
+```
+
+It is then at <http://127.0.0.1:19850/status/services>.
+
+<img src="docs/images/status-page.png" width="600" alt="A public status page: the name and the state of each service">
+
+### In a terminal
+
+`./bin/netwatch tui` shows the live status in a terminal, also over SSH: `/` filters, `p` pauses
+and `q` quits. The command line does the rest: `./bin/netwatch help` lists the commands.
 
 ## Docs
 
-- `docs/ARCHITECTURE.md` — packages and boundaries  
-- `docs/INSTALL.md` / `docs/BACKUP.md` / `docs/TLS.md` / `docs/UPDATE.md`  
-- `docs/MEASUREMENT.md` — probes, states, SLA and rollups  
-- `docs/SPOOL.md` — the spool and its failure modes  
-- `docs/PARITY.md` — CLI / API / web / TUI matrix  
-- `docs/ROADMAP.md` — next, not done yet, and done  
-- `docs/DECISIONS.md` — the decisions, with their reasons  
-- `docs/BENCH.md` — latest local bench snapshot (generated)  
+| Read | For |
+|---|---|
+| [INSTALL](docs/INSTALL.md) | The package, the container, the service, the first token |
+| [TLS](docs/TLS.md) | Certificates, and a reverse proxy such as nginx |
+| [BACKUP](docs/BACKUP.md), [UPDATE](docs/UPDATE.md) | Backup and restore, and new versions |
+| [MEASUREMENT](docs/MEASUREMENT.md) | The checks and their parameters, the states, how availability is counted |
+| [PARITY](docs/PARITY.md) | Each operation in the command line, the web UI and the API, and the import file |
+| [SPOOL](docs/SPOOL.md) | What happens to results when the database is away |
+| [ARCHITECTURE](docs/ARCHITECTURE.md), [DECISIONS](docs/DECISIONS.md), [BENCH](docs/BENCH.md) | How it is built, why, and how fast it is |
+| [ROADMAP](docs/ROADMAP.md), [CHANGELOG](CHANGELOG.md) | What is missing, what is next, and what changed |
+
+To work on netwatch, read [AGENTS.md](AGENTS.md). `make check` runs what every change must pass,
+and `make help` lists the rest.
+
+netwatch has the [Apache-2.0](LICENSE) license.
