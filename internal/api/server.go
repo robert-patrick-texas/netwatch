@@ -64,6 +64,7 @@ func (s *Server) routes() []route {
 		{"GET /api/v1/public/status/{slug...}", public, s.publicStatus},
 		{"GET /status/{slug...}", public, s.publicStatusHTML},
 
+		{"GET /api/v1/me", viewer, s.me},
 		{"GET /api/v1/status", viewer, s.listStatus},
 		{"GET /api/v1/events", viewer, s.events},
 

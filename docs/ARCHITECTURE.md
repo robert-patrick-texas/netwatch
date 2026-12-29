@@ -108,6 +108,30 @@ internal/
   web/          the embedded web UI
 ```
 
+### The web UI
+
+`internal/web/static` holds plain HTML, CSS and ES modules: no framework and no build step.
+The page loads nothing from another site.
+
+| File | What it holds |
+|---|---|
+| `app.js` | the start: sign-in, live data, groups, warnings and routes (`#/`, `#/monitor/<ID>`, `#/groups`) |
+| `api.js`, `live.js` | the API calls, and the live stream with its reconnects |
+| `model.js` | the last status rows, and the rules on them, such as what counts as a problem |
+| `overview.js`, `monitor.js`, `groups.js` | one page each |
+| `chart.js` | the latency chart |
+| `actions.js`, `forms.js`, `dialog.js` | what a user can change |
+| `dom.js`, `format.js`, `theme.js` | helpers, how values read, and the theme |
+
+- **Every address is relative,** so the UI works under a path prefix (`docs/TLS.md`).
+- **API text becomes text nodes only,** never markup. `dom.js` makes every element.
+- **The token goes in a header.** The page reads the live stream with `fetch`, because an
+  `EventSource` would need the token in its address.
+- **An update changes only what is different,** so it keeps the focus, the scroll position and
+  an open menu.
+
+`make test-web` runs it in a real browser, behind nginx.
+
 ## Interfaces
 
 ```go

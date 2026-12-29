@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"netwatch/internal/app"
@@ -31,6 +32,7 @@ func routes(mid string) []route {
 		{"GET", "/app.js", "", "public"},
 		{"GET", "/styles.css", "", "public"},
 
+		{"GET", "/api/v1/me", "", "read"},
 		{"GET", "/api/v1/status", "", "read"},
 		{"GET", "/api/v1/events", "", "read"},
 		{"GET", "/api/v1/monitors", "", "read"},
@@ -149,6 +151,20 @@ func TestAccessControlOnEveryRoute(t *testing.T) {
 	for _, p := range srv.Patterns() {
 		if !tested[p] {
 			t.Errorf("no access test for %q: add a request for it to routes()", p)
+		}
+	}
+}
+
+func TestMeTellsTheRole(t *testing.T) {
+	srv, _, st := setupAPI(t)
+	for _, role := range []domain.Role{domain.RoleViewer, domain.RoleOperator, domain.RoleAdmin} {
+		_, secret, err := (&auth.Auther{Store: st}).CreateToken(context.Background(), string(role), role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := do(srv.Handler(), route{method: "GET", path: "/api/v1/me"}, map[string]string{"Authorization": "Bearer " + secret})
+		if want := `{"role":"` + string(role) + `"}`; rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != want {
+			t.Errorf("as %s: got %d %s, want %s", role, rec.Code, rec.Body.String(), want)
 		}
 	}
 }

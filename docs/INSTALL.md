@@ -61,6 +61,18 @@ docker compose -f deploy/docker-compose.yml exec -e NETWATCH_SOCK=/data/netwatch
 
 Volume `netwatch-data` persists `/data` (owned for nonroot uid 65532). Image runs with `--require-auth`, so the first token must come over the Unix socket, as above: loopback HTTP inside the container also needs a token. Add `CAP_NET_RAW` for ICMP.
 
+## Open the web UI
+
+The daemon serves the web UI on its HTTP address, which is loopback unless you change it.
+
+- **From your own computer, with nothing to set up:** `ssh -L 19850:127.0.0.1:19850 HOST`, then
+  open `http://127.0.0.1:19850/`.
+- **For other people:** put a reverse proxy or a certificate in front of it (`docs/TLS.md`).
+
+The page asks for a token. (A daemon without `--require-auth` asks for none on loopback, until
+you make the first token.) A `viewer` token sees everything on the page and changes nothing. An
+`operator` token also adds, edits, pauses and deletes monitors and groups.
+
 ## Fresh install check
 
 1. `curl -sf http://127.0.0.1:19850/api/v1/ready`

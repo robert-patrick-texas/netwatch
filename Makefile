@@ -3,7 +3,7 @@ BINARY ?= netwatch
 VERSION ?= $(shell cat VERSION)
 PREFIX ?= /usr/local
 
-.PHONY: help check test-pg build static test vet race smoke bench package deb dist outdated upgrade clean install
+.PHONY: help check test-pg test-web build static test vet race smoke bench package deb dist outdated upgrade clean install
 
 help:          ## show these targets
 	@grep -hE '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*##/:/'
@@ -29,6 +29,9 @@ test:          ## the tests alone
 
 test-pg:       ## the store's tests on SQLite and on a local PostgreSQL (PG_DSN)
 	NETWATCH_TEST_PG_DSN="$(PG_DSN)" go test -race -count=1 -cover ./internal/store/
+
+test-web:      ## the web UI in a real browser, behind the nginx example of docs/TLS.md (needs Docker)
+	./scripts/test-web.sh
 
 vet:
 	go vet ./...

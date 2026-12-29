@@ -1,53 +1,46 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>netwatch</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <!-- Every address is relative, so the page works under a path prefix. -->
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script src="theme.js"></script>
+  <script type="module" src="app.js"></script>
 </head>
 <body>
+  <a class="skip" id="skip" href="#main">Skip to content</a>
   <header class="top">
-    <div class="brand">netwatch</div>
-    <p class="tag">Local collector status · target vs collector</p>
-    <div class="meta" id="meta">connecting…</div>
+    <a class="brand" href="#/">netwatch</a>
+    <nav id="nav" aria-label="Pages">
+      <a href="#/">Monitors</a>
+      <a href="#/groups">Groups</a>
+    </nav>
+    <span class="live" id="live"></span>
+    <button type="button" id="signout" hidden>Sign out</button>
   </header>
-  <main>
-    <section class="toolbar">
-      <label>Filter <input id="filter" type="search" placeholder="name or target" /></label>
-      <label>Theme
-        <select id="theme" aria-label="Theme">
-          <option value="cool">cool blue</option>
-          <option value="light">light</option>
-          <option value="dark">dark</option>
-          <option value="retro">retro / terminal</option>
-          <option value="neon">neon</option>
-          <option value="noc">high-contrast NOC</option>
-        </select>
-      </label>
-      <button type="button" id="refresh">Refresh</button>
-    </section>
-    <section id="rows" class="rows" aria-live="polite"></section>
-    <section class="wizard">
-      <h2>Add monitor</h2>
-      <form id="add">
-        <label>Name <input name="name" required /></label>
-        <label>Type
-          <select name="type">
-            <option value="http">http</option>
-            <option value="icmp">icmp</option>
-            <option value="tcp">tcp</option>
-            <option value="tls">tls</option>
-            <option value="dns">dns</option>
-            <option value="ssh">ssh</option>
-          </select>
-        </label>
-        <label>Target <input name="target" required placeholder="http://127.0.0.1:9/ or 1.1.1.1" /></label>
-        <button type="submit">Add</button>
-      </form>
-      <p id="form-msg" class="msg" hidden></p>
-    </section>
+  <section id="banners" aria-label="Warnings"></section>
+  <main id="main" tabindex="-1">
+    <noscript>This page needs JavaScript. The command line shows the same data: <code>netwatch status</code>.</noscript>
   </main>
-  <script src="/app.js"></script>
+  <footer class="footer">
+    <span id="about"></span>
+    <label>Theme
+      <select id="theme">
+        <option value="system">System</option>
+        <option value="light">Light</option>
+        <option value="dark">Dark</option>
+        <option value="cool">Cool blue</option>
+        <option value="retro">Terminal</option>
+        <option value="neon">Neon</option>
+        <option value="noc">High contrast</option>
+      </select>
+    </label>
+  </footer>
+  <div id="menu" class="menu" popover role="menu"></div>
+  <div id="note" class="note" role="status"></div>
+  <div id="announce" class="sr" role="status"></div>
 </body>
 </html>

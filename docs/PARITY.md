@@ -25,8 +25,9 @@ needs, and a route with no access test fails the tests.
 | **Import** · **CLI:** `import` · **Web UI:** — · **TUI:** —<br>**HTTP API:** `POST /api/v1/import`<br>**Notes:** YAML/JSON, at most 2 MiB; `?preview=1` gives the same results and changes nothing. See "Import" |
 | **Notify channels** · **CLI:** — · **Web UI:** — · **TUI:** —<br>**HTTP API:** `GET/POST /api/v1/notify/channels`<br>**Notes:** Secrets redacted on read; POST with an `id` updates, and `***` keeps the stored secret |
 | **Status pages** · **CLI:** `status-page create` · **Web UI:** `/status/:slug` · **TUI:** —<br>**HTTP API:** `GET/POST /api/v1/status-pages`, `DELETE /api/v1/status-pages/:id`<br>**Notes:** public JSON: `GET /api/v1/public/status/:slug`; a paused monitor shows as `unknown` |
-| **Live stream** · **CLI:** — · **Web UI:** EventSource · **TUI:** —<br>**HTTP API:** `GET /api/v1/events` SSE<br>**Notes:** snapshot + update + stale events |
-| **Health** · **CLI:** `health` · **Web UI:** meta line · **TUI:** —<br>**HTTP API:** `GET /api/v1/health` |
+| **Live stream** · **CLI:** — · **Web UI:** yes · **TUI:** —<br>**HTTP API:** `GET /api/v1/events` SSE<br>**Notes:** snapshot + update + stale events |
+| **Who am I** · **CLI:** — · **Web UI:** the sign-in form · **TUI:** —<br>**HTTP API:** `GET /api/v1/me`<br>**Notes:** the role of the caller: `{"role":"viewer"}` |
+| **Health** · **CLI:** `health` · **Web UI:** banners and footer · **TUI:** —<br>**HTTP API:** `GET /api/v1/health` |
 | **Ready** · **CLI:** — · **Web UI:** — · **TUI:** —<br>**HTTP API:** `GET /api/v1/ready`<br>**Notes:** 503 when the spool is full |
 | **Metrics** · **CLI:** — · **Web UI:** — · **TUI:** —<br>**HTTP API:** `GET /metrics`<br>**Notes:** Prometheus text |
 
@@ -98,6 +99,7 @@ the daemon does not answer, and 4 when the daemon refuses or fails.
 - `NETWATCH_URL` can hold a path, for a daemon behind a reverse proxy:
   `https://example.com/netwatch`.
 - `?token=` works on `/api/v1/events` only, because a browser EventSource cannot set a header.
+  The web UI does not use it: a proxy can log an address.
 - **Loopback bootstrap:** until the first active token exists, a loopback HTTP client is admin
   with no token. The request must not carry `X-Forwarded-For`, `Forwarded` or `X-Real-IP`,
   and its Host must be a loopback address or `localhost`.

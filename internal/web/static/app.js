@@ -1,160 +1,265 @@
-const rowsEl = document.getElementById("rows");
-const metaEl = document.getElementById("meta");
-const filterEl = document.getElementById("filter");
-const formMsg = document.getElementById("form-msg");
+// The start of the page: sign-in, the live data, the banners and the routes.
 
-const SYM = { healthy: "●", degraded: "◐", down: "■", unknown: "○", stale: "◌" };
+import { ApiError, call, session, token } from "./api.js";
+import { field } from "./dialog.js";
+import { announce, arrange, h, icon, setText } from "./dom.js";
+import { clockTime, duration, plural } from "./format.js";
+import { groupsPage } from "./groups.js";
+import { follow } from "./live.js";
+import { STATES, isProblem, model, now, stateOf } from "./model.js";
+import { monitorPage } from "./monitor.js";
+import { overview } from "./overview.js";
 
-function authHeaders(extra) {
-  const h = Object.assign({}, extra || {});
-  const tok = localStorage.getItem("netwatch_token") || new URLSearchParams(location.search).get("token");
-  if (tok) h["Authorization"] = "Bearer " + tok;
-  return h;
+const SLOW_EVERY = 15_000; // for the health and the groups, which are not in the stream
+const OLD_AFTER = 10_000; // the daemon sends every 2 s
+
+const main = document.getElementById("main");
+const nav = document.getElementById("nav");
+const signOut = document.getElementById("signout");
+
+// ---- Routes: #/, #/monitor/<ID> and #/groups
+
+const pages = { overview: overview(), monitor: monitorPage(), groups: groupsPage() };
+let page;
+let pageKey = "";
+
+function route() {
+  const [, name, id] = location.hash.split("/");
+  const key = name === "monitor" && id ? "monitor/" + id : name === "groups" ? name : "overview";
+  if (key === pageKey) return;
+  const first = !pageKey;
+  pageKey = key;
+  page?.hide();
+  page = pages[key.split("/")[0]];
+  page.show(id);
+  for (const link of nav.children) {
+    if (link.hash === (key === "groups" ? "#/groups" : "#/")) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  showTitle();
+  if (!first) page.el.querySelector("h1").focus({ preventScroll: true });
 }
-function apiFetch(url, opts) {
-  opts = opts || {};
-  opts.headers = authHeaders(opts.headers);
-  return fetch(url, opts);
+
+function showTitle() {
+  const down = model.rows.filter((r) => stateOf(r) === "down").length;
+  const title = [down && down + " down", page?.title(), "netwatch"].filter(Boolean).join(" · ");
+  if (document.title !== title) document.title = title;
 }
 
-function fmtRTT(ns) {
-  if (!ns) return "—";
-  if (ns < 1e6) return (ns / 1e3).toFixed(0) + "µs";
-  if (ns < 1e9) return (ns / 1e6).toFixed(1) + "ms";
-  return (ns / 1e9).toFixed(2) + "s";
+// ---- Live data
+
+let stream;
+let lastData = 0; // when the last rows arrived, by this clock
+let retryAt = 0; // when the next try starts, or 0 while connected
+let trouble = ""; // what the daemon says keeps it from reading rows
+let stalled = false; // the daemon runs, but its checks do not
+let health = {};
+let timers = [];
+
+function onData({ at, rows, stale }) {
+  if (at) model.skew = Date.parse(at) - Date.now();
+  sayChanges(rows || []);
+  model.rows = rows || [];
+  model.loaded = true;
+  lastData = Date.now();
+  retryAt = 0;
+  trouble = "";
+  stalled = Boolean(stale);
+  page.update();
+  showTitle();
+  showState();
 }
 
-function render(rows) {
-  const q = (filterEl.value || "").toLowerCase();
-  const filtered = rows.filter((r) => {
-    const hay = (r.name + " " + r.target + " " + r.type).toLowerCase();
-    return !q || hay.includes(q);
+// sayChanges tells a screen reader which monitors changed.
+function sayChanges(rows) {
+  if (!model.loaded) return;
+  const before = new Map(model.rows.map((r) => [r.monitor_id, r]));
+  const news = rows.filter((r) => {
+    const old = before.get(r.monitor_id);
+    return old && stateOf(old) !== stateOf(r) && (isProblem(old) || isProblem(r));
   });
-  if (!filtered.length) {
-    rowsEl.innerHTML = '<p class="empty">No monitors yet. Add one below or via CLI.</p>';
-    return;
-  }
-  rowsEl.innerHTML = filtered.map((r) => {
-    const st = r.state || "unknown";
-    const badges = [];
-    if (r.paused) badges.push('<span class="badge warn">paused</span>');
-    if (r.maintenance) badges.push('<span class="badge warn">maint</span>');
-    if (r.collector_degraded) badges.push('<span class="badge danger">collector</span>');
-    badges.push(`<span class="badge">${r.interval_source || "?"}</span>`);
-    badges.push(`<span class="badge">${fmtRTT(r.last_rtt_ns)}</span>`);
-    const cell = st === "healthy" ? "ok" : st === "down" ? "down" : st === "degraded" ? "deg" : "";
-    const waffle = Array.from({ length: 24 }, (_, i) => `<i class="${i < 20 ? cell : ""}"></i>`).join("");
-    return `<article class="row" tabindex="0">
-      <div class="sym ${st}" title="${st}">${SYM[st] || "?"}</div>
-      <div>
-        <div class="name">${escapeHtml(r.name)} <span class="target">${escapeHtml(r.type)}</span></div>
-        <div class="target">${escapeHtml(r.target)}</div>
-        <div class="src">${st} · last ${r.last_at ? new Date(r.last_at).toISOString() : "never"} · ${escapeHtml(r.message || "")}</div>
-        <div class="waffle" title="recent state strip" aria-hidden="true">${waffle}</div>
-      </div>
-      <div class="badges">${badges.join("")}</div>
-    </article>`;
-  }).join("");
+  if (news.length > 5) announce(news.length + " monitors changed state");
+  else if (news.length) announce(news.map((r) => r.name + ": " + STATES[stateOf(r)]).join(", "));
 }
 
-function escapeHtml(s) {
-  return String(s || "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;" }[c]));
+async function readGroups() {
+  const list = await call("GET groups").catch(() => null); // the next turn asks again
+  if (!list || !stream) return;
+  model.groups = new Map(list.map((g) => [g.id, g]));
+  page.update();
 }
 
-async function refresh() {
+async function readHealth() {
   try {
-    const [health, statusRes] = await Promise.all([
-      apiFetch("/api/v1/health").then((r) => r.json()),
-      apiFetch("/api/v1/status"),
-    ]);
-    if (statusRes.status === 401) {
-      metaEl.textContent = "unauthorized — set localStorage.netwatch_token or ?token=";
-      return;
+    health = await call("GET health");
+  } catch {
+    // The banner for the lost connection says it.
+  }
+  showState();
+}
+
+// ---- What is wrong with the data on the page
+
+// The count of refused results stays, so a user can hide it. The warning comes
+// back when the count changes: it starts at 0 again with a new spool.
+const REJECTED_KEY = "netwatch_rejected_seen";
+const rejectedSeen = () => Number(localStorage.getItem(REJECTED_KEY));
+const rejectedText = (n) => plural(n, "result") + " set aside: the database refused them. They are in rejected.jsonl in the spool directory.";
+function hideRejected() {
+  localStorage.setItem(REJECTED_KEY, health.spool_rejected);
+  showState();
+}
+
+function healthProblems() {
+  const list = [];
+  if (health.spool_full) list.push("The spool is full. New results are lost until it has room again.");
+  else if (health.spool_gap) list.push("The spool was full, and some results are lost.");
+  else if (health.spool_degraded) list.push("The spool cannot write to its disk. New results may be lost.");
+  if (health.spool_rejected && health.spool_rejected !== rejectedSeen()) list.push(rejectedText(health.spool_rejected));
+  if (health.group_problems) list.push(plural(health.group_problems, "group") + " with a missing parent or a loop of parents. Some intervals may be wrong. The daemon's log has the names.");
+  return list;
+}
+
+function lostText() {
+  const old = lastData ? `The data on this page is ${duration(Date.now() - lastData)} old.` : "No data yet.";
+  if (trouble) return `netwatch cannot read its data: ${trouble}. ${old}`;
+  const wait = retryAt - Date.now();
+  return `No connection to netwatch. ${old} ` + (wait > 0 ? `Next try in ${duration(wait + 999)}.` : "It tries now.");
+}
+
+const banners = document.getElementById("banners");
+const live = document.getElementById("live");
+const lostBanner = h("div", { class: "banner lost" }, icon("stale"), h("span"),
+  h("button", { type: "button", onclick: () => stream?.retry() }, "Try now"));
+const banner = (text) => h("div", { class: "banner" }, icon("degraded"), h("span", {}, text),
+  text === rejectedText(health.spool_rejected) && h("button", { type: "button", onclick: hideRejected }, "Hide"));
+const known = new Map(); // text -> banner
+
+function showState() {
+  const isOld = retryAt > 0 || Date.now() - lastData > OLD_AFTER;
+  const list = stream ? healthProblems() : [];
+  if (stream && stalled && !isOld) list.unshift("The checks have stopped. No monitor has a new result.");
+  for (const text of list) if (!known.has(text)) known.set(text, banner(text));
+  const wasOld = lostBanner.isConnected;
+  const showLost = Boolean(stream) && isOld && (retryAt > 0 || trouble !== "" || lastData > 0);
+  arrange(banners, [showLost && lostBanner, ...list.map((text) => known.get(text))].filter(Boolean));
+  if (showLost) setText(lostBanner.children[1], lostText());
+  if (stream && showLost !== wasOld) announce(showLost ? "Connection lost. The data on this page is old." : "The data is live again.");
+  live.className = "live" + (showLost ? " lost" : "");
+  setText(live, !stream ? "" : showLost ? "Not live" : lastData ? "Live · " + clockTime(now()) : "Connecting…");
+  setText(document.getElementById("about"), stream && health.version
+    ? ["netwatch " + health.version, health.probe_starts !== undefined && plural(health.probe_starts, "check") + " started", health.missed_work !== undefined && health.missed_work + " missed"].filter(Boolean).join(" · ")
+    : "");
+}
+
+function tick() {
+  page.tick();
+  showState();
+}
+
+// ---- Sign-in
+
+function start() {
+  signin?.remove();
+  signin = undefined;
+  signOut.hidden = !token.get();
+  nav.hidden = false;
+  main.append(...Object.values(pages).map((p) => p.el));
+  route();
+  stream = follow({
+    onData,
+    onProblem(text) { trouble = text; showState(); },
+    onLost(next, text) { retryAt = next; trouble = text; showState(); },
+  });
+  const readSlow = () => { readGroups(); readHealth(); };
+  readSlow();
+  timers = [setInterval(tick, 1000), setInterval(readSlow, SLOW_EVERY)];
+}
+
+// stop leaves nothing of the data on the page.
+function stop() {
+  stream?.stop();
+  stream = undefined;
+  timers.forEach(clearInterval);
+  Object.assign(model, { rows: [], loaded: false, groups: new Map(), role: "" });
+  lastData = retryAt = 0;
+  trouble = "";
+  page?.update();
+  page?.hide();
+  page = undefined;
+  pageKey = "";
+  for (const p of Object.values(pages)) p.el.remove();
+  document.querySelector("dialog")?.close();
+  document.getElementById("menu").hidePopover();
+  nav.hidden = signOut.hidden = true;
+  showTitle();
+  showState();
+}
+
+let signin;
+function showSignIn(message) {
+  if (signin) return;
+  stop();
+  const input = h("input", { type: "password", name: "token", autocomplete: "current-password", required: true });
+  const error = h("p", { class: "error", role: "alert" }, message);
+  signin = h("form", { class: "signin", onsubmit: async (event) => {
+    event.preventDefault();
+    const value = input.value.trim();
+    try {
+      // Other characters cannot go into a header.
+      if (!/^[!-~]+$/.test(value)) throw new ApiError(401);
+      const { role } = await call("GET me", { bearer: value });
+      if (!input.isConnected) return; // a second press of the button: the first one signed in
+      model.role = role;
+      token.set(value);
+      start();
+    } catch (err) {
+      error.textContent = err.status === 401 ? "This token is not valid." : err.message;
+      input.select();
     }
-    const status = await statusRes.json();
-    const deg = health.spool_degraded ? " · spool degraded" : "";
-    metaEl.textContent = `probes ${health.probe_starts || 0} · workers ${health.active_workers || 0} · missed ${health.missed_work || 0}${deg} · ${new Date().toISOString()}`;
-    render(status || []);
-  } catch (e) {
-    metaEl.textContent = "disconnected · " + e.message;
-  }
+  } },
+    h("h1", {}, "Sign in"),
+    field("Token", input),
+    error,
+    h("button", { type: "submit", class: "primary" }, "Sign in"),
+    h("p", { class: "facts" }, "An administrator makes a token with ", h("code", {}, "netwatch token create"), "."));
+  main.append(signin);
+  input.focus();
 }
 
-document.getElementById("refresh").addEventListener("click", refresh);
-filterEl.addEventListener("input", () => refresh());
-
-(function initTheme() {
-  const sel = document.getElementById("theme");
-  const saved = localStorage.getItem("netwatch_theme") || "cool";
-  document.documentElement.setAttribute("data-theme", saved);
-  if (sel) {
-    sel.value = saved;
-    sel.addEventListener("change", () => {
-      document.documentElement.setAttribute("data-theme", sel.value);
-      localStorage.setItem("netwatch_theme", sel.value);
-    });
-  }
-})();
-
-document.getElementById("add").addEventListener("submit", async (ev) => {
-  ev.preventDefault();
-  const fd = new FormData(ev.target);
-  const body = {
-    name: fd.get("name"),
-    type: fd.get("type"),
-    target: fd.get("target"),
-  };
-  formMsg.hidden = false;
-  try {
-    const res = await apiFetch("/api/v1/monitors", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || res.statusText);
-    formMsg.className = "msg";
-    formMsg.textContent = "Added " + data.id + " — running check…";
-    ev.target.reset();
-    await apiFetch("/api/v1/monitors/" + data.id + "/check", { method: "POST" });
-    await refresh();
-  } catch (e) {
-    formMsg.className = "msg err";
-    formMsg.textContent = e.message;
-  }
+session.expired = () => showSignIn(token.get() ? "Your token is not valid any more." : "");
+signOut.addEventListener("click", () => {
+  token.clear();
+  showSignIn("");
 });
 
-refresh();
-
-// Prefer SSE with snapshot recovery; fall back to polling.
-(function connectSSE() {
+// begin asks for the role first. It tells whether the page needs a token.
+async function begin(delay = 1000) {
   try {
-    const tok = localStorage.getItem("netwatch_token") || new URLSearchParams(location.search).get("token");
-    const esURL = tok ? "/api/v1/events?token=" + encodeURIComponent(tok) : "/api/v1/events";
-    const es = new EventSource(esURL);
-    let stale = false;
-    es.addEventListener("snapshot", (ev) => {
-      stale = false;
-      const data = JSON.parse(ev.data);
-      metaEl.textContent = `live · snapshot ${data.at || ""}`;
-      render(data.rows || []);
-    });
-    es.addEventListener("update", (ev) => {
-      stale = false;
-      const data = JSON.parse(ev.data);
-      metaEl.textContent = `live · ${data.at || new Date().toISOString()}${stale ? " · recovering" : ""}`;
-      render(data.rows || []);
-    });
-    es.addEventListener("stale", () => {
-      stale = true;
-      metaEl.textContent = "stream stale — reconnecting…";
-    });
-    es.onerror = () => {
-      es.close();
-      metaEl.textContent = "SSE disconnected — polling";
-      setInterval(refresh, 5000);
-    };
-  } catch (_) {
-    setInterval(refresh, 5000);
+    model.role = (await call("GET me")).role;
+    start();
+  } catch (err) {
+    if (err.status === 401) return;
+    setText(live, "Connecting… " + err.message);
+    setTimeout(() => begin(Math.min(delay * 2, 30_000)), delay);
   }
-})();
+}
+
+addEventListener("hashchange", () => { if (stream) route(); });
+document.addEventListener("netwatch:changed", async () => {
+  await readGroups();
+  const rows = await call("GET status").catch(() => null);
+  if (rows && stream) {
+    onData({ rows });
+    stream.retry(); // the daemon answers, so a lost stream need not wait
+  }
+  if (page?.reload) page.reload();
+});
+// A laptop that wakes up should not wait for the next try.
+addEventListener("online", () => stream?.retry());
+document.addEventListener("visibilitychange", () => { if (!document.hidden) stream?.retry(); });
+document.getElementById("skip").addEventListener("click", (event) => {
+  event.preventDefault(); // the hash holds the route
+  main.focus();
+});
+begin();

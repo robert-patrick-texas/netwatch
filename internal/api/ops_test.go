@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -353,50 +352,33 @@ func TestWebAssetsAndHeaders(t *testing.T) {
 	}
 }
 
-// TestUICallsMatchAPI reads the API paths app.js calls and checks each one
-// is served.
+// TestUICallsMatchAPI reads the calls in the web UI's scripts, such as
+// "POST monitors/{id}/check", and checks that a route serves each one.
 func TestUICallsMatchAPI(t *testing.T) {
-	js, err := fs.ReadFile(web.Assets, "static/app.js")
+	srv, _, _ := setupAPI(t)
+	served := map[string]bool{}
+	for _, pattern := range srv.Patterns() {
+		served[strings.Replace(pattern, " /api/v1/", " ", 1)] = true
+	}
+	names, err := fs.Glob(web.Assets, "static/*.js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	seen := map[string]bool{}
-	for _, m := range regexp.MustCompile(`"(/api/v1/[a-z/-]*)"?`).FindAllSubmatch(js, -1) {
-		seen[string(m[1])] = true
-	}
-	var got []string
-	for p := range seen {
-		got = append(got, p)
-	}
-	sort.Strings(got)
-	c, _, svc, _ := adminClient(t)
-	m, err := svc.AddMonitor(context.Background(), app.AddMonitorRequest{Name: "m", Type: domain.CheckHTTP, Target: "http://127.0.0.1:9/"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	calls := map[string][2]string{
-		"/api/v1/health":    {"GET", "/api/v1/health"},
-		"/api/v1/status":    {"GET", "/api/v1/status"},
-		"/api/v1/monitors":  {"POST", "/api/v1/monitors"},
-		"/api/v1/monitors/": {"POST", "/api/v1/monitors/" + string(m.ID) + "/check"},
-		"/api/v1/events":    {"SSE", "/api/v1/events"},
-	}
-	for _, p := range got {
-		call, ok := calls[strings.TrimSuffix(p, "?token=")]
-		if !ok {
-			t.Errorf("app.js calls %s, which this test does not know: add it", p)
-			continue
+	calls := 0
+	for _, name := range names {
+		js, err := fs.ReadFile(web.Assets, name)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if call[0] == "SSE" {
-			continue // TestSSE* cover the stream
-		}
-		code, body := c.call(call[0], call[1], `{"name":"ui","type":"http","target":"http://127.0.0.1:9/"}`)
-		if code == 404 || code == 405 {
-			t.Errorf("app.js calls %s %s: got %d %s", call[0], call[1], code, body)
+		for _, m := range regexp.MustCompile(`(?:call|request)\("([A-Z]+ [^"]+)"`).FindAllSubmatch(js, -1) {
+			calls++
+			if !served[string(m[1])] {
+				t.Errorf("%s calls %s, which no route serves", name, m[1])
+			}
 		}
 	}
-	if len(got) == 0 {
-		t.Fatal("found no API calls in app.js")
+	if calls < 10 {
+		t.Fatalf("found only %d API calls in the web UI", calls)
 	}
 }
 

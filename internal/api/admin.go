@@ -4,12 +4,18 @@ import (
 	"io"
 	"net/http"
 
+	"netwatch/internal/auth"
 	"netwatch/internal/config"
 	"netwatch/internal/domain"
 )
 
 // maxImport caps an import document.
 const maxImport = 2 << 20
+
+// me tells a client its role, so the web UI shows only what the user may do.
+func (s *Server) me(w http.ResponseWriter, r *http.Request) error {
+	return writeJSON(w, http.StatusOK, map[string]domain.Role{"role": auth.RoleFrom(r.Context())})
+}
 
 func (s *Server) listTokens(w http.ResponseWriter, r *http.Request) error {
 	tokens, err := s.Svc.ListTokens(r.Context())
