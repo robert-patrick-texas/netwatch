@@ -129,4 +129,5 @@ The same pages are [a website](https://robert-patrick-texas.github.io/netwatch/)
 To work on netwatch, read [AGENTS.md](AGENTS.md). `make check` runs what every change must pass,
 and `make help` lists the rest.
 
-netwatch has the [Apache-2.0](LICENSE) license.
+netwatch has the [Apache-2.0](LICENSE) license. `netwatch licenses` prints it, with the licenses of the
+modules inside the executable.

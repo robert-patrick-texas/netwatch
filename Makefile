@@ -3,7 +3,7 @@ BINARY ?= netwatch
 VERSION ?= $(shell cat VERSION)
 PREFIX ?= /usr/local
 
-.PHONY: help check test-pg test-web test-snmp screenshots build static test vet race smoke bench package deb dist docs outdated upgrade clean install
+.PHONY: help check test-pg test-web test-snmp screenshots build static test vet race smoke bench package deb dist docs outdated upgrade licenses clean install
 
 help:          ## show these targets
 	@grep -hE '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*##/:/'
@@ -11,8 +11,11 @@ help:          ## show these targets
 # A local PostgreSQL role with CREATEDB; each run makes its own netwatch_test_* database and drops it.
 PG_DSN ?= host=/var/run/postgresql port=5432 dbname=postgres user=$(USER)
 
-check:         ## what every change runs: gofmt, go vet, and every test with the race detector
+LICENSES := internal/buildinfo/licenses.txt
+
+check:         ## what every change runs: gofmt, the licenses, go vet, and every test with the race detector
 	@test -z "$$(gofmt -l .)" || { gofmt -l .; echo "gofmt: format the files above"; exit 1; }
+	@./scripts/licenses.sh | cmp -s - $(LICENSES) || { echo "$(LICENSES) is not up to date: run make licenses"; exit 1; }
 	go vet ./...
 	go test -race -count=1 ./...
 
@@ -64,6 +67,10 @@ outdated:      ## modules that have a newer release
 
 upgrade:       ## take the newest release of every module, in its major version
 	go get -u ./... && go mod tidy
+	$(MAKE) licenses
+
+licenses:      ## write the licenses of the modules in the executable, for "netwatch licenses" and the packages
+	./scripts/licenses.sh > $(LICENSES)
 
 # The builder is the one of vakr (github.com/robert-patrick-texas/vakr, tools/md2html), where its
 # tests are. This copy differs in one thing: it names no package versions.

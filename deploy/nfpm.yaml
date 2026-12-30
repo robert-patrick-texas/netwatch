@@ -23,6 +23,10 @@ contents:
     dst: /usr/share/doc/netwatch/examples/monitors.example.yaml
     file_info:
       mode: 0644
+  - src: ./internal/buildinfo/licenses.txt
+    dst: /usr/share/doc/netwatch/copyright
+    file_info:
+      mode: 0644
   - dst: /var/lib/netwatch
     type: dir
     file_info:

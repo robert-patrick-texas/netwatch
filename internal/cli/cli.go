@@ -41,6 +41,9 @@ func Run(args []string) int {
 	case "help", "-h", "--help":
 		help(stdout)
 		return ExitOK
+	case "licenses":
+		fmt.Fprint(stdout, buildinfo.Licenses)
+		return ExitOK
 	case "version":
 		fmt.Fprintf(stdout, "%s %s\n", buildinfo.Name, buildinfo.Version)
 		return ExitOK
@@ -118,6 +121,7 @@ Usage:
   %[1]s update [--check-only] [--apply] [--metadata-url URL]
   %[1]s health
   %[1]s version
+  %[1]s licenses        the license of netwatch, and those of what is inside it
 
 Settings of a monitor:
   --name N, --target T

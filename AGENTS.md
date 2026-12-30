@@ -43,6 +43,7 @@ command line and the terminal UI. It is a project of its own (`docs/DECISIONS.md
 | Every release file in `dist/` with `SHA256SUMS`, from a clean tree | `make dist` |
 | The [website](https://robert-patrick-texas.github.io/netwatch/) in `_site/`, a page for each Markdown file; it stops at a broken link or picture (uv) | `make docs` |
 | Modules with a newer release; take them | `make outdated`; `make upgrade` |
+| The licenses of the modules in the executable, after a change of `go.mod` (`make check` compares them) | `make licenses` |
 | List the targets | `make help` |
 
 ## Rules

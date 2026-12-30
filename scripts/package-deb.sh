@@ -36,12 +36,14 @@ mkdir -p dist/stage/usr/bin dist/stage/usr/lib/systemd/system dist/stage/usr/sha
 install -m 0755 bin/netwatch dist/stage/usr/bin/netwatch
 install -m 0644 deploy/netwatch.service dist/stage/usr/lib/systemd/system/netwatch.service
 install -m 0644 examples/monitors.example.yaml dist/stage/usr/share/doc/netwatch/examples/monitors.example.yaml
+install -m 0644 internal/buildinfo/licenses.txt dist/stage/usr/share/doc/netwatch/copyright
 # List files only, owned by root. A directory entry such as ./ or ./lib would
 # make "tar -C / -x" change the mode and owner of /, or replace the /lib link.
 tar -C dist/stage -czf "$TARBALL" --owner=0 --group=0 --numeric-owner \
   usr/bin/netwatch \
   usr/lib/systemd/system/netwatch.service \
-  usr/share/doc/netwatch/examples/monitors.example.yaml
+  usr/share/doc/netwatch/examples/monitors.example.yaml \
+  usr/share/doc/netwatch/copyright
 rm -rf dist/stage
 ls -la dist/
 echo "Install: see docs/INSTALL.md (create the netwatch user and /var/lib/netwatch first)"

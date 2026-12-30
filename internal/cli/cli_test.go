@@ -629,3 +629,17 @@ func TestTruncCutsCharactersNotBytes(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// TestLicenses: whoever has only the executable must be able to read the licenses
+// of what is inside it. "make check" compares the text with go.mod.
+func TestLicenses(t *testing.T) {
+	code, out, errs := runCLI(t, "licenses")
+	if code != ExitOK || errs != "" {
+		t.Fatalf("exit %d, %q", code, errs)
+	}
+	for _, want := range []string{"\nnetwatch: LICENSE\n", "Apache License", "\nGo: LICENSE\n", "\ngithub.com/gosnmp/gosnmp: LICENSE\n", "\nmodernc.org/sqlite: LICENSE\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in the licenses", want)
+		}
+	}
+}
