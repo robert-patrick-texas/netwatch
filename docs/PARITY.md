@@ -7,7 +7,7 @@ needs, and a route with no access test fails the tests.
 | Operation · CLI · Web UI · TUI · HTTP API · Notes |
 |---|
 | **List status** · **CLI:** `status` · **Web UI:** live SSE + table · **TUI:** yes<br>**HTTP API:** `GET /api/v1/status` (or `GET /api/v1/monitors`)<br>**Notes:** TUI: `/` filters by name or target. Each row has the monitor's `group`, its `tags` with those of its groups, and `recent`: the outcomes of its last 30 checks, oldest first. `not_run` is a check that netwatch itself could not run: it says nothing about the target |
-| **Add monitor** · **CLI:** `add` · **Web UI:** form · **TUI:** —<br>**HTTP API:** `POST /api/v1/monitors`<br>**Notes:** types: http/icmp/tcp/tls/dns/ssh; `interval` and `timeout` in nanoseconds. What is left out gets its default. The answer names some fields otherwise: `interval_ns`, `timeout_ns` and `primary_group_id`. `/config` gives the names that `PATCH` takes |
+| **Add monitor** · **CLI:** `add` · **Web UI:** form · **TUI:** —<br>**HTTP API:** `POST /api/v1/monitors`<br>**Notes:** types: http/icmp/tcp/tls/dns/ssh/snmp; `interval` and `timeout` in nanoseconds. What is left out gets its default. The answer names some fields otherwise: `interval_ns`, `timeout_ns` and `primary_group_id`. `/config` gives the names that `PATCH` takes |
 | **Show settings** · **CLI:** `show` · **Web UI:** monitor page · **TUI:** —<br>**HTTP API:** `GET /api/v1/monitors/:id/config`<br>**Notes:** `interval` 0 is the group's, `timeout` 0 is the default; secrets read `***` |
 | **Edit monitor** · **CLI:** `edit` · **Web UI:** form · **TUI:** —<br>**HTTP API:** `PATCH /api/v1/monitors/:id`<br>**Notes:** only the fields sent change, from the next check on. `params` replaces every parameter, and `***` keeps the stored value; the CLI changes only the parameters given. The type cannot change. When the target moves to another server, the secrets must be entered again: see "Secrets" |
 | **Delete monitor** · **CLI:** `delete --yes` · **Web UI:** yes · **TUI:** —<br>**HTTP API:** `DELETE /api/v1/monitors/:id`<br>**Notes:** its history, incidents and waiting notifications go too, and no channel is told. Without `--yes`, the CLI says what would go and exits with 2 |
@@ -40,6 +40,7 @@ Add, edit and import use the same rules, so a value that one refuses, all refuse
   below the timeout of a monitor that takes it.
 - **Target:** an `http` target is an http or https URL with no user name or password in it, and a
   `tcp` target has a host and a port.
+- **`snmp` parameters** are checked when you save them, such as a missing community.
 - **`spread_n`, `fail_threshold`, `recover_threshold`:** from 1 to 1000. 0 is the default. The
   web form fills in the default as a number, and takes no 0.
 - **`ip_family`:** `any`, `ipv4` or `ipv6`.
@@ -48,11 +49,13 @@ Add, edit and import use the same rules, so a value that one refuses, all refuse
 
 ## Secrets
 
-- **Secret parameters read `***`,** for every role: `authorization`, `header`, `body`, and names
-  that hold `token`, `password`, `secret` or `api_key`.
+- **Secret parameters read `***`,** for every role: `authorization`, `header`, `body`, `community`,
+  and names that hold `token`, `password`, `secret` or `api_key`.
 - **A secret stays with its server.** An edit that moves an `http` target to another scheme, host
-  or port gets 400 while the monitor keeps a secret. Send the secret parameters again, or leave
+  or port, or an `snmp` target to another host or port, gets 400 while the monitor keeps a secret. Send the secret parameters again, or leave
   them out of `params`. A new path on the same server keeps them.
+- **Everyone with a token sees what an `snmp` check reads.** An operator can change its `oid` and keep
+  the sign-in. So give netwatch a community or a user that may read only what you monitor.
 - **Everyone with a token sees the target,** its query too. Put no key in it: use `authorization`
   or `header`. A target with a sign-in from 0.1.0 keeps working and shows as `http://***@host/`.
 

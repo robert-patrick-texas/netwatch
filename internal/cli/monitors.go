@@ -177,9 +177,9 @@ func tagsFlag(dst **[]string) func(string) error {
 }
 
 func cmdAdd(args []string) int {
-	const use = "add --type http|icmp|tcp|tls|dns|ssh --name N --target T [settings]"
+	const use = "add --type http|icmp|tcp|tls|dns|ssh|snmp --name N --target T [settings]"
 	f := newMonitorFlags("add")
-	typ := f.String("type", "http", "http|icmp|tcp|tls|dns|ssh")
+	typ := f.String("type", "http", "http|icmp|tcp|tls|dns|ssh|snmp")
 	ops, err := parseArgs(f.FlagSet, args)
 	if err != nil {
 		return ExitUsage

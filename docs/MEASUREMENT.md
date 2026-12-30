@@ -39,13 +39,22 @@ Each monitor has a type, a target and optional string parameters.
 | tls | `host[:port]` (443) | `insecure=1` skips certificate checks; `warn_days` (14) |
 | ssh | `host[:port]` (22) | `expect_banner` (text in the banner) |
 | dns | name to look up | `qtype`: A (default), AAAA, ANY (A and AAAA), CNAME, TXT; other types are an error. `server` (`host[:port]`, 53; else the system resolver). `expect`: an IP (exact) or an answer (any case) |
-| icmp | host or IPv4 address | none |
+| icmp | host, or an IPv4 or IPv6 address | none |
+| snmp | `host[:port]` (161) | `version`: 1, 2c (default) or 3; the sign-in below; `oid` (the uptime); `expect`: the exact value |
 
 - **http:** names itself `netwatch/<version>` in `User-Agent`; the `header` parameter can set another name. Follows up to 5 redirects. On a redirect to another host or port, or from https to http, it drops `Authorization`, `Cookie` and the `header` parameter.
 - **tls:** `degraded` when the leaf certificate expires in fewer than `warn_days`; `fail` when it has expired. Only the leaf certificate's date is checked.
 - **ssh:** the first line from the server must start with `SSH-`, and end within 1,024 bytes. The probe does not log in.
-- **icmp:** IPv4 echo only; an IPv6 target is an error. It needs the unprivileged ping socket (the daemon's group inside `net.ipv4.ping_group_range`) or `CAP_NET_RAW`. Without either, the check is a collector error, which does not change the monitor's state. The web UI says "Could not run", and does not count it as failed.
-- **IP family:** only `icmp` uses the monitor's `ip_family`. The other checks store it and take any address.
+- **icmp:** an echo over IPv4 or IPv6. A name with both kinds of address uses IPv4, unless `ip_family` is `ipv6`. A link-local address needs its interface, such as `fe80::1%eth0`. The latency is that of the echo, without the lookup of the name. It needs the unprivileged ping socket (the daemon's group inside `net.ipv4.ping_group_range`) or `CAP_NET_RAW`. Without either, the check is a collector error, which does not change the monitor's state. The web UI says "Could not run", and does not count it as failed.
+- **snmp:** reads one value over UDP, once: a lost packet counts, as in a ping. The check fails when the agent has no value for the `oid`, or another value than `expect`.
+  - **Versions 1 and 2c** need `community`. They send it, and the answer, in clear text.
+  - **Version 3** needs `username`. `auth_protocol` and `auth_password` sign the messages, and `priv_protocol` and `priv_password` encrypt them too. `context` is optional. A password has 8 characters or more.
+  - **Protocols:** `auth_protocol` is MD5, SHA, SHA-224, SHA-256, SHA-384 or SHA-512. `priv_protocol` is DES, AES, AES-192, AES-256, AES-192-C or AES-256-C. The two that end in C are the ones of Cisco devices.
+  - **`oid`** is a number, such as `1.3.6.1.2.1.2.2.1.8.5` for the state of interface 5. `expect=1` then means "up". An uptime reads as hours, minutes and seconds, bytes that are no text as `00:1b:54`, and a text of several lines as one line.
+  - **No answer** is a timeout. An agent does not say that a community, a version, an encryption password or a context is wrong: it is silent.
+  - **The latency** is that of the last request. Version 3 asks for the agent's identity first, in requests of their own.
+- **IP family:** `icmp` and `snmp` use the monitor's `ip_family`. The other checks store it and take any address.
+- **A server with no IPv6** cannot reach an IPv6 target. The result is `error`, with "network is unreachable", and it counts as a failure.
 - **The message** of a result is one line of 500 characters at most. Control characters are taken out: a target can send any text.
 - `timeout` means the deadline passed (connect, handshake, banner or answer); `fail` means the target answered wrongly or refused; `error` means the check could not run as configured.
 

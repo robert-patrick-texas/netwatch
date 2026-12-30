@@ -4,21 +4,21 @@ What is next, what is not done yet, and what is done.
 
 ## Next
 
-Nothing is decided. The candidates are below, with SNMP checks and ICMP over IPv6 first.
+- [ ] Publish 0.3.0, with SNMP checks and ping over IPv6.
 
 ## Not done yet
 
 ### Checks
 
-- [ ] SNMP checks (v1, v2c, v3).
-- [ ] ICMP over IPv6.
+- [ ] SNMP: several values in one check, limits such as "below 80", names in place of OIDs, and traps.
+- [ ] When the server of netwatch has no IPv6, an IPv6 target counts as down.
 - [ ] DNS over TLS and over HTTPS, and DNSSEC trust anchors. The DNS check reads `/etc/hosts`
   before DNS, as Go's resolver does.
 - [ ] SSH checks that log in, with a host-key policy. The SSH check wants `SSH-` as the first
   line, where RFC 4253 allows other lines before it.
 - [ ] The HTTP check uses the proxy environment variables.
-- [ ] Only the ICMP check uses a monitor's `ip_family`. The other checks store it and take any
-  address.
+- [ ] Only the ICMP and SNMP checks use a monitor's `ip_family`. The other checks store it and take
+  any address.
 
 ### Scheduling and availability
 
@@ -102,6 +102,7 @@ Nothing is decided. The candidates are below, with SNMP checks and ICMP over IPv
 - [ ] `update --apply` refuses a release without `SHA256SUMS`.
 - [ ] Version compare that knows pre-release suffixes.
 - [ ] Signed releases, published from CI.
+- [ ] The licenses of the Go modules inside the executable are not in the release files.
 - [ ] ACME tested against a public name on port 443.
 
 ## Done
@@ -124,3 +125,4 @@ Nothing is decided. The candidates are below, with SNMP checks and ICMP over IPv
   an outage that count, fair turns for the checks, JSON errors, and one SQL layer for SQLite and
   PostgreSQL. The list is in `CHANGELOG.md`.
 - [x] **0.2.0 published** (2026-12-29).
+- [x] **SNMP checks and ping over IPv6** (2026-12-29).

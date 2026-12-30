@@ -140,7 +140,7 @@ func redact(params map[string]string, secret func(k, v string) bool) map[string]
 func secretKey(k string) bool {
 	k = strings.ToLower(k)
 	switch k {
-	case "authorization", "auth", "webhook_url", "url", "header", "headers", "body":
+	case "authorization", "auth", "webhook_url", "url", "header", "headers", "body", "community":
 		return true
 	}
 	// Keys that look like credentials.

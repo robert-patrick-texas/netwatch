@@ -11,8 +11,8 @@ a terminal UI.
 
 ## What it does
 
-- **Checks:** HTTP, ping (ICMP), TCP, TLS certificates, DNS and SSH, every 10 seconds to 15
-  minutes.
+- **Checks:** HTTP, ping over IPv4 and IPv6, TCP, TLS certificates, DNS, SSH and SNMP (versions 1,
+  2c and 3), every 10 seconds to 15 minutes.
 - **States you can trust:** a monitor is down only after several failures in a row. Time with
   no data is unknown: it never counts as up or as down.
 - **History:** latency charts, incidents, and availability for the last 24 hours and 7 days. A

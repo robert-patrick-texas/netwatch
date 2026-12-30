@@ -4,8 +4,19 @@
 
 ### Added
 
+- **SNMP checks,** versions 1, 2c and 3. A check reads one value, the uptime unless you name another
+  OID, and can compare it with the value that you expect: `--type snmp --param community=...`.
+  Version 3 signs with MD5 or SHA and encrypts with DES or AES, also the way Cisco devices do.
+  `docs/MEASUREMENT.md` has the parameters.
+- **Ping over IPv6.** Before, an IPv6 target was an error. A name with both kinds of address still
+  uses IPv4, unless its IP version is IPv6.
 - **The documentation is a website:** <https://robert-patrick-texas.github.io/netwatch/>. `make docs`
   builds it, and each push to `main` publishes it.
+
+### Changed
+
+- **The latency of a ping** is that of the echo alone. Before, it held the DNS lookup of a target with
+  a name, so such a monitor can show a lower latency from now on.
 
 ## 0.2.0 - 2026-12-29
 

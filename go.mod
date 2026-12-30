@@ -4,6 +4,7 @@ go 1.27.0
 
 require (
 	charm.land/bubbletea/v2 v2.4.2
+	github.com/gosnmp/gosnmp v1.47.0
 	github.com/jackc/pgx/v5 v5.14.1
 	golang.org/x/crypto v0.62.0
 	golang.org/x/net v0.65.0

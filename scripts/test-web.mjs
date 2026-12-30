@@ -334,6 +334,26 @@ step("a save leaves what the user did not touch as the command line set it", asy
   for (const name of ["East", "Sites"]) await cli("group", "delete", name);
 });
 
+step("an SNMP monitor asks for its community, and does not show it again", async () => {
+  await page.getByRole("link", { name: "Monitors", exact: true }).click();
+  await button("Add monitor").click();
+  await field("Name").fill("agent");
+  await field("Type").selectOption("SNMP");
+  await field("Target").fill("127.0.0.1:1"); // nothing listens there
+  await button("Add").click();
+  await page.locator("dialog").getByText("the parameter community is required").waitFor();
+  await field("Community").fill("s3cret-one"); // in sight, with nothing to unfold
+  await shot("snmp-form");
+  await button("Add").click();
+  await page.locator("dialog").waitFor({ state: "detached" });
+  await row("agent").waitFor();
+  await act("agent", "Edit…");
+  assert.equal(await field("Community").inputValue(), "***");
+  await button("Cancel").click();
+  const { monitor_id: id } = JSON.parse(await cli("status", "--json")).find((r) => r.name === "agent");
+  await cli("delete", id, "--yes");
+});
+
 step("a monitor that moves to another server asks for its secrets again", async () => {
   await page.getByRole("link", { name: "Monitors", exact: true }).click();
   await cli("add", "--name", "signed", "--type", "http", "--target", "http://127.0.0.1:8090/", "--interval", "15m", "--param", "authorization=Bearer old");

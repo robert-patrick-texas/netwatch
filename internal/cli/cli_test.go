@@ -248,31 +248,31 @@ func TestImportExampleFile(t *testing.T) {
 	}
 
 	p := run("import", "--preview", "--json", example)
-	if !p.Preview || actions(p)["create"] != 4 || len(p.Results) != 4 {
+	if !p.Preview || actions(p)["create"] != 6 || len(p.Results) != 6 {
 		t.Fatalf("preview: %+v", p)
 	}
 	if rows := statusRows(t); len(rows) != 0 {
 		t.Fatalf("preview created monitors: %+v", rows)
 	}
 	first := run("import", "--json", example)
-	if first.Preview || actions(first)["create"] != 4 {
+	if first.Preview || actions(first)["create"] != 6 {
 		t.Fatalf("first import: %+v", first)
 	}
-	if rows := statusRows(t); len(rows) != 3 {
-		t.Fatalf("want 3 monitors after import, got %d", len(rows))
+	if rows := statusRows(t); len(rows) != 5 {
+		t.Fatalf("want 5 monitors after import, got %d", len(rows))
 	}
 	second := run("import", example, "--json")
-	if actions(second)["skip"] != 4 {
+	if actions(second)["skip"] != 6 {
 		t.Fatalf("second import should skip every row: %+v", second)
 	}
-	if rows := statusRows(t); len(rows) != 3 {
+	if rows := statusRows(t); len(rows) != 5 {
 		t.Fatalf("second import changed the monitors: %d", len(rows))
 	}
 
 	// Without --json there is a line for each row, for a person to read.
 	code, out, _ := runCLI(t, "import", "--preview", example)
 	lines := strings.Split(strings.TrimSpace(out), "\n")
-	if code != ExitOK || len(lines) != 5 || !strings.HasPrefix(lines[0], "skip    group    ") || !strings.HasSuffix(lines[0], "  exists") || !strings.Contains(lines[4], "nothing is changed") {
+	if code != ExitOK || len(lines) != 7 || !strings.HasPrefix(lines[0], "skip    group    ") || !strings.HasSuffix(lines[0], "  exists") || !strings.Contains(lines[6], "nothing is changed") {
 		t.Fatalf("import as text: %d\n%s", code, out)
 	}
 }

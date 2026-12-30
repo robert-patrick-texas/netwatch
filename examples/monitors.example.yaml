@@ -19,3 +19,21 @@ monitors:
     type: tls
     target: example.com:443
     interval: 5m
+  - name: router-ping-ipv6
+    type: icmp
+    target: 2001:db8::1
+    interval: 1m
+  # The state of interface 5: 1 is up.
+  - name: router-uplink
+    type: snmp
+    target: 192.0.2.1
+    params:
+      version: "3"
+      username: monitor
+      auth_protocol: SHA-256
+      auth_password: change-me-1
+      priv_protocol: AES
+      priv_password: change-me-2
+      oid: 1.3.6.1.2.1.2.2.1.8.5
+      expect: "1"
+    interval: 1m

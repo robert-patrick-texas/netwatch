@@ -235,6 +235,22 @@ func TestSecretsStayWithTheirServer(t *testing.T) {
 			}
 		}
 	}
+	// SNMP: the community goes over the network in clear text, so it must not
+	// follow the target either.
+	for target, ok := range map[string]bool{"Router1:161": true, "router1:1161": false, "192.0.2.9": false} {
+		m, err := svc.AddMonitor(t.Context(), app.AddMonitorRequest{Name: "snmp", Type: domain.CheckSNMP, Target: "router1", Params: map[string]string{"community": "s3cret"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if config, err := svc.MonitorConfig(t.Context(), m.ID); err != nil || config.Params["community"] != "***" {
+			t.Errorf("the settings show the community: %v %v", config.Params, err)
+		}
+		if _, err = svc.EditMonitor(t.Context(), m.ID, app.MonitorPatch{Target: &target}); ok && err != nil {
+			t.Errorf("%s: %v", target, err)
+		} else if !ok {
+			wantInvalid(t, target, err, "enter these parameters again, or remove them: community")
+		}
+	}
 	plain := monitor(t, svc, "plain")
 	if _, err := svc.EditMonitor(t.Context(), plain.ID, app.MonitorPatch{Target: new("https://example.net/")}); err != nil {
 		t.Errorf("a monitor with no secret: %v", err)

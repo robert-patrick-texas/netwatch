@@ -807,22 +807,16 @@ func TestResolveIP(t *testing.T) {
 	if err != nil || ip.String() != "198.51.100.7" {
 		t.Fatalf("literal: %v %v", ip, err)
 	}
+	ip, err = resolveIP(ctx, "fe80::1%eth0", domain.IPAny)
+	if err != nil || ip.Zone != "eth0" || ip.String() != "fe80::1%eth0" {
+		t.Fatalf("link-local literal: %v %v", ip, err)
+	}
 	ip, err = resolveIP(ctx, "localhost", domain.IPv4)
-	if err != nil || ip.To4() == nil {
+	if err != nil || ip.IP.To4() == nil {
 		t.Fatalf("localhost v4: %v %v", ip, err)
 	}
 	if _, err := resolveIP(ctx, "localhost", domain.IPAny); err != nil {
 		t.Fatalf("localhost any: %v", err)
-	}
-}
-
-func TestICMPIPv6TargetIsAClearError(t *testing.T) {
-	obs, err := NewICMPProbe().Check(ctxTimeout(t, time.Second), domain.MonitorSpec{Target: "2001:db8::1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if obs.Outcome != domain.OutcomeError || !strings.Contains(obs.Message, "IPv6") {
-		t.Fatalf("outcome=%s msg=%q", obs.Outcome, obs.Message)
 	}
 }
 
@@ -841,28 +835,43 @@ func TestICMPResolveErrorAndDeadline(t *testing.T) {
 	}
 }
 
-// TestICMPLoopback needs the unprivileged ping socket: the process group must be
-// inside net.ipv4.ping_group_range. Without it (and without CAP_NET_RAW) the
-// probe reports a collector error, which the test checks instead.
+// TestICMPLoopback pings this host over IPv4 and IPv6. It needs the unprivileged
+// ping socket: the process group must be inside net.ipv4.ping_group_range, which
+// is for both. Without it (and without CAP_NET_RAW) the probe reports a
+// collector error, which the test checks instead.
 func TestICMPLoopback(t *testing.T) {
-	p := NewICMPProbe()
-	obs, err := p.Check(ctxTimeout(t, 2*time.Second), domain.MonitorSpec{MonitorID: "m", Target: "127.0.0.1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, oerr := openICMP(); oerr != nil {
-		if obs.Outcome != domain.OutcomeError || !obs.CollectorSelf || !strings.Contains(obs.Message, "CAP_NET_RAW") {
-			t.Fatalf("no ICMP socket: want collector error, got %+v", obs)
-		}
-		t.Skip("no ICMP socket here: ping_group_range excludes this group and no CAP_NET_RAW")
-	}
-	if obs.Outcome != domain.OutcomeOK || obs.OK != 1 || len(obs.RTTsNs) != 1 || obs.ResolvedIP != "127.0.0.1" {
-		t.Fatalf("ping 127.0.0.1: %+v", obs)
-	}
-	// Each echo uses a new sequence number.
-	obs2, _ := p.Check(ctxTimeout(t, 2*time.Second), domain.MonitorSpec{Target: "127.0.0.1:80"})
-	if obs2.Outcome != domain.OutcomeOK {
-		t.Fatalf("second ping (host:port target): %+v", obs2)
+	for _, tc := range []struct {
+		pn       pingNet
+		ip       string
+		withPort string
+	}{{ping4, "127.0.0.1", "127.0.0.1:80"}, {ping6, "::1", "[::1]:80"}} {
+		t.Run(tc.ip, func(t *testing.T) {
+			p := NewICMPProbe()
+			obs, err := p.Check(ctxTimeout(t, 2*time.Second), domain.MonitorSpec{MonitorID: "m", Target: tc.ip})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, _, oerr := tc.pn.open()
+			if oerr != nil {
+				if obs.Outcome != domain.OutcomeError || !obs.CollectorSelf || !strings.Contains(obs.Message, "CAP_NET_RAW") {
+					t.Fatalf("no ICMP socket: want collector error, got %+v", obs)
+				}
+				t.Skip("no ICMP socket here: ", oerr)
+			}
+			_ = c.Close()
+			if obs.Outcome != domain.OutcomeOK || obs.OK != 1 || len(obs.RTTsNs) != 1 || obs.ResolvedIP != tc.ip {
+				t.Fatalf("ping %s: %+v", tc.ip, obs)
+			}
+			// The latency is that of the echo, not of the lookup and the socket.
+			if obs.RTTsNs[0] <= 0 || obs.RTTsNs[0] >= obs.ElapsedNs {
+				t.Fatalf("latency %d ns of a check of %d ns", obs.RTTsNs[0], obs.ElapsedNs)
+			}
+			// Each echo uses a new sequence number.
+			obs2, _ := p.Check(ctxTimeout(t, 2*time.Second), domain.MonitorSpec{Target: tc.withPort})
+			if obs2.Outcome != domain.OutcomeOK {
+				t.Fatalf("second ping (host:port target): %+v", obs2)
+			}
+		})
 	}
 }
 

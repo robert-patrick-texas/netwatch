@@ -170,7 +170,7 @@ func run(parent context.Context, args []string, errOut io.Writer) int {
 
 	reg := probe.NewRegistry(
 		probe.NewHTTPProbe(), probe.NewICMPProbe(), probe.NewTCPProbe(),
-		probe.NewTLSProbe(), probe.NewDNSProbe(), probe.NewSSHProbe(),
+		probe.NewTLSProbe(), probe.NewDNSProbe(), probe.NewSSHProbe(), probe.NewSNMPProbe(),
 	)
 	sched := schedule.New(st, sp, reg, clock.NewReal(), o.workers, log)
 	svc := &app.Service{Store: st, Spool: sp, Scheduler: sched, RequireAuth: o.requireAuth}

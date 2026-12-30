@@ -96,7 +96,7 @@ Usage:
   %[1]s daemon [flags]     Run collector daemon (--pg-dsn, --spool-dir, --spool-capacity)
   %[1]s tui                Full-screen status (SSH-friendly)
   %[1]s status [--json]    List monitor status
-  %[1]s add --type http|icmp|tcp|tls|dns|ssh --name N --target T [settings]
+  %[1]s add --type http|icmp|tcp|tls|dns|ssh|snmp --name N --target T [settings]
   %[1]s show <monitor-id> [--json]     Print the settings
   %[1]s edit <monitor-id> [settings]   Change only the settings given
   %[1]s delete <monitor-id> --yes      Delete the monitor with its history

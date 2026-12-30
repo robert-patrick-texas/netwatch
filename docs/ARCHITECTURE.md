@@ -96,7 +96,7 @@ internal/
   netutil/      address helpers
   notify/       webhook, ntfy and SMTP notifications, through an outbox
   policy/       the group tree and the settings it passes down
-  probe/        the checks: http, icmp, tcp, tls, dns, ssh, and spread
+  probe/        the checks: http, icmp, tcp, tls, dns, ssh, snmp, and spread
   proxytrust/   X-Forwarded-For, from trusted proxies only
   rollup/       1m and 15m latency buckets and their histograms
   schedule/     the scheduler, and the run of one check

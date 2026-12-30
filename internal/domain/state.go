@@ -42,6 +42,7 @@ const (
 	CheckTLS  CheckType = "tls"
 	CheckDNS  CheckType = "dns"
 	CheckSSH  CheckType = "ssh"
+	CheckSNMP CheckType = "snmp"
 )
 
 // AllowedIntervals are the supported schedule intervals.

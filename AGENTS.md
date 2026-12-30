@@ -5,7 +5,7 @@ Instructions for anyone, person or agent, changing this project.
 ## What this is
 
 netwatch is a network availability monitor in one Go executable. The daemon runs checks
-(HTTP, ICMP, TCP, TLS, DNS, SSH), keeps the results in SQLite or PostgreSQL through a spool on
+(HTTP, ICMP, TCP, TLS, DNS, SSH, SNMP), keeps the results in SQLite or PostgreSQL through a spool on
 disk, and serves a REST API, live updates (SSE) and a web UI. The same executable is the
 command line and the terminal UI. It is a project of its own (`docs/DECISIONS.md`, D9).
 
@@ -24,7 +24,7 @@ command line and the terminal UI. It is a project of its own (`docs/DECISIONS.md
 | [`CHANGELOG.md`](CHANGELOG.md) | Every release; `## Unreleased` holds what is not released yet |
 | `VERSION` | The version, in one place: the Makefile, the scripts and the Dockerfile read it |
 | `deploy/` | The systemd unit, the nfpm config, the package scripts, the Dockerfile, Compose |
-| `scripts/` | The smoke test, the browser test, the pictures, the benchmark, the package and release builds |
+| `scripts/` | The smoke test, the browser test, the SNMP test, the pictures, the benchmark, the package and release builds |
 | `docs/images/` | The pictures in the README |
 | `tools/md2html/` | The website builder, shared with other projects; `.github/workflows/pages.yml` publishes with it |
 | `examples/` | Import files: one with example names, one with well-known public services |
@@ -37,6 +37,7 @@ command line and the terminal UI. It is a project of its own (`docs/DECISIONS.md
 | The store's tests on SQLite and a local PostgreSQL (a role with CREATEDB; `PG_DSN` to change) | `make test-pg` |
 | Run the daemon, then the CLI and API against it | `make smoke` |
 | The web UI in a real browser, behind the nginx example of `docs/TLS.md` (Docker) | `make test-web` |
+| SNMP checks and pings through the whole program, against Net-SNMP (Docker) | `make test-snmp` |
 | The pictures in `docs/images/`, from a running netwatch that holds `examples/public-services.yaml` (Docker) | `make screenshots` |
 | The .deb and the install tarball in `dist/` (nfpm, or its container image with no network) | `make deb` |
 | Every release file in `dist/` with `SHA256SUMS`, from a clean tree | `make dist` |

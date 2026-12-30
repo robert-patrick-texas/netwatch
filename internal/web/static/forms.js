@@ -12,7 +12,8 @@ export const INTERVALS = [[10, "10 s"], [30, "30 s"], [60, "1 min"], [300, "5 mi
 export const FAMILIES = [["any", "Any"], ["ipv4", "IPv4"], ["ipv6", "IPv6"]];
 
 // TYPES holds what each check needs: an example target, and its parameters as
-// [key, label, hint, choices]. docs/MEASUREMENT.md explains them.
+// [key, label, hint, choices]. open shows the parameters at once: one is
+// required. docs/MEASUREMENT.md explains them.
 export const TYPES = {
   http: {
     example: "https://example.com/",
@@ -46,6 +47,22 @@ export const TYPES = {
     ],
   },
   ssh: { example: "192.0.2.10:22", params: [["expect_banner", "Expected banner text"]] },
+  snmp: {
+    example: "192.0.2.10",
+    open: true,
+    params: [
+      ["version", "Version", "", [["", "2c, the default"], ["1", "1"], ["2c", "2c"], ["3", "3"]]],
+      ["community", "Community", "Versions 1 and 2c"],
+      ["username", "User name", "Version 3"],
+      ["context", "Context", "Version 3"],
+      ["auth_protocol", "Authentication", "Version 3", [["", "None"], ...["MD5", "SHA", "SHA-224", "SHA-256", "SHA-384", "SHA-512"].map((p) => [p, p])]],
+      ["auth_password", "Authentication password"],
+      ["priv_protocol", "Encryption", "Version 3", [["", "None"], ["DES", "DES"], ["AES", "AES"], ["AES-192", "AES-192"], ["AES-256", "AES-256"], ["AES-192-C", "AES-192, Cisco"], ["AES-256-C", "AES-256, Cisco"]]],
+      ["priv_password", "Encryption password"],
+      ["oid", "OID", "The uptime when empty"],
+      ["expect", "Expected value"],
+    ],
+  },
 };
 
 const splitTags = (text) => text.split(",").map((t) => t.trim()).filter(Boolean);
@@ -90,6 +107,7 @@ export function monitorForm(config) {
     });
     params.replaceChildren(...check.params.map(([, label, hint], i) => field(label, controls[i].el, hint)));
     extra.hidden = !check.params.length;
+    extra.open = Boolean(check.open);
   };
   type.addEventListener("change", showType);
   showType();

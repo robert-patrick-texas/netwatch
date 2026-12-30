@@ -13,6 +13,7 @@ import (
 	"netwatch/internal/domain"
 	"netwatch/internal/netutil"
 	"netwatch/internal/policy"
+	"netwatch/internal/probe"
 	"netwatch/internal/store"
 )
 
@@ -252,7 +253,7 @@ func checkMonitor(m *domain.Monitor, ep *domain.Endpoint, groups []domain.Group)
 	if err := cmp.Or(domain.CheckText("name", m.Name), domain.CheckText("target", ep.Target)); err != nil {
 		return err
 	}
-	if err := checkTarget(m.Type, ep.Target); err != nil {
+	if err := checkTarget(m.Type, ep.Target, m.Params); err != nil {
 		return err
 	}
 	switch ep.IPFamily {
@@ -301,8 +302,8 @@ func checkMonitor(m *domain.Monitor, ep *domain.Endpoint, groups []domain.Group)
 }
 
 // checkTarget refuses a type that netwatch does not have, and a target that no
-// check of its type can reach.
-func checkTarget(typ domain.CheckType, target string) error {
+// check of its type can reach. An SNMP check also needs a sign-in in params.
+func checkTarget(typ domain.CheckType, target string, params map[string]string) error {
 	switch typ {
 	case domain.CheckHTTP:
 		u, err := url.Parse(netutil.HTTPURL(target))
@@ -313,6 +314,8 @@ func checkTarget(typ domain.CheckType, target string) error {
 		if host, port, err := net.SplitHostPort(target); err != nil || host == "" || port == "" {
 			return domain.Invalidf("the target %q needs a host and a port, such as example.com:443", target)
 		}
+	case domain.CheckSNMP:
+		return probe.CheckSNMP(target, params)
 	case domain.CheckICMP, domain.CheckTLS, domain.CheckDNS, domain.CheckSSH:
 	default:
 		return domain.Invalidf("unsupported check type %q", typ)
@@ -352,9 +355,12 @@ func checkMove(typ domain.CheckType, from, to string, kept []string) error {
 	return domain.Invalidf("the new target is another server: enter these parameters again, or remove them: %s", strings.Join(kept, ", "))
 }
 
-// serverOf returns the scheme, host and port of an http target, and any other
-// target as it is.
+// serverOf returns the scheme, host and port of an http target, the host and port
+// of an snmp target, and any other target as it is.
 func serverOf(typ domain.CheckType, target string) string {
+	if typ == domain.CheckSNMP {
+		return strings.ToLower(netutil.JoinHostPort(target, "161"))
+	}
 	u, err := url.Parse(netutil.HTTPURL(target))
 	if typ != domain.CheckHTTP || err != nil {
 		return target

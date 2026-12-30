@@ -4,17 +4,33 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/icmp"
 	"golang.org/x/net/ipv4"
+	"golang.org/x/net/ipv6"
 
 	"netwatch/internal/domain"
+	"netwatch/internal/netutil"
 )
 
-// ICMPProbe sends echo requests. Requires CAP_NET_RAW or net.ipv4.ping_group_range.
+// pingNet holds what differs between a ping over IPv4 and one over IPv6.
+type pingNet struct {
+	unprivileged, raw, listen string
+	proto                     int // the IP protocol number of its ICMP
+	request, reply            icmp.Type
+}
+
+var (
+	ping4 = pingNet{"udp4", "ip4:icmp", "0.0.0.0", 1, ipv4.ICMPTypeEcho, ipv4.ICMPTypeEchoReply}
+	ping6 = pingNet{"udp6", "ip6:ipv6-icmp", "::", 58, ipv6.ICMPTypeEchoRequest, ipv6.ICMPTypeEchoReply}
+)
+
+// ICMPProbe sends echo requests. Requires CAP_NET_RAW or net.ipv4.ping_group_range,
+// which is for IPv6 too.
 type ICMPProbe struct {
 	seq atomic.Uint32
 }
@@ -30,11 +46,7 @@ func (p *ICMPProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.
 		StartedAt: time.Now().UTC(),
 		Sent:      1,
 	}
-	host := spec.Target
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
-	ipAddr, err := resolveIP(ctx, host, spec.IPFamily)
+	ip, err := resolveIP(ctx, netutil.HostOf(spec.Target), spec.IPFamily)
 	if err != nil {
 		obs.Outcome = domain.OutcomeError
 		obs.Message = err.Error()
@@ -42,17 +54,13 @@ func (p *ICMPProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.
 		obs.ElapsedNs = time.Since(startMono).Nanoseconds()
 		return obs, nil
 	}
-	obs.ResolvedIP = ipAddr.String()
-	if ipAddr.To4() == nil {
-		// Only ICMPv4 echo is built. Say so instead of failing on the IPv4 socket.
-		obs.Outcome = domain.OutcomeError
-		obs.Message = "icmp: IPv6 targets are not supported"
-		obs.FinishedAt = time.Now().UTC()
-		obs.ElapsedNs = time.Since(startMono).Nanoseconds()
-		return obs, nil
-	}
+	obs.ResolvedIP = ip.String()
 
-	c, network, err := openICMP()
+	pn := ping6
+	if ip.IP.To4() != nil {
+		pn = ping4
+	}
+	c, unprivileged, err := pn.open()
 	if err != nil {
 		obs.Outcome = domain.OutcomeError
 		obs.CollectorSelf = true
@@ -72,18 +80,16 @@ func (p *ICMPProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.
 
 	echoID := os.Getpid() & 0xffff
 	seq := int(p.seq.Add(1) & 0xffff)
-	// On SOCK_DGRAM icmp (udp4), the kernel replaces Echo.ID with the local UDP port.
-	if network == "udp4" {
+	var dst net.Addr = ip
+	if unprivileged {
+		dst = &net.UDPAddr{IP: ip.IP, Zone: ip.Zone}
+		// The kernel replaces Echo.ID with the local port of this socket.
 		if ua, ok := c.LocalAddr().(*net.UDPAddr); ok {
 			echoID = ua.Port
 		}
 	}
-	msg := icmp.Message{
-		Type: ipv4.ICMPTypeEcho,
-		Code: 0,
-		Body: &icmp.Echo{ID: echoID, Seq: seq, Data: []byte("netwatch")},
-	}
-	wb, err := msg.Marshal(nil)
+	msg := icmp.Message{Type: pn.request, Body: &icmp.Echo{ID: echoID, Seq: seq, Data: []byte("netwatch")}}
+	wb, err := msg.Marshal(nil) // the kernel fills in the checksum of ICMPv6
 	if err != nil {
 		obs.Outcome = domain.OutcomeError
 		obs.Message = err.Error()
@@ -92,48 +98,42 @@ func (p *ICMPProbe) Check(ctx context.Context, spec domain.MonitorSpec) (domain.
 		return obs, nil
 	}
 
-	if network == "udp4" {
-		if _, err := c.WriteTo(wb, &net.UDPAddr{IP: ipAddr}); err != nil {
-			return finishICMPErr(obs, startMono, err, ctx)
-		}
-	} else {
-		if _, err := c.WriteTo(wb, &net.IPAddr{IP: ipAddr}); err != nil {
-			return finishICMPErr(obs, startMono, err, ctx)
-		}
+	sent := time.Now() // the latency leaves out the lookup of the name
+	if _, err := c.WriteTo(wb, dst); err != nil {
+		return finishICMPErr(obs, startMono, err, ctx)
 	}
-
 	rb := make([]byte, 1500)
 	for {
 		n, peer, err := c.ReadFrom(rb)
 		if err != nil {
 			return finishICMPErr(obs, startMono, err, ctx)
 		}
-		if !peerIPMatches(peer, ipAddr) {
+		if !peerIPMatches(peer, ip.IP) {
 			continue
 		}
-		// Some stacks deliver an IPv4 header; others (and udp4) deliver ICMP only.
+		// Some stacks deliver an IPv4 header; others (and the unprivileged socket) deliver ICMP only.
 		payload := rb[:n]
-		if network != "udp4" && n >= 20 && rb[0]>>4 == 4 {
+		if pn == ping4 && !unprivileged && n >= 20 && rb[0]>>4 == 4 {
 			hdrLen := int(rb[0]&0x0f) * 4
 			if hdrLen >= 20 && n >= hdrLen {
 				payload = rb[hdrLen:n]
 			}
 		}
-		rm, err := icmp.ParseMessage(1, payload) // 1 = IPv4 ICMP
+		rm, err := icmp.ParseMessage(pn.proto, payload)
 		if err != nil {
 			continue
 		}
-		if rm.Type != ipv4.ICMPTypeEchoReply {
+		if rm.Type != pn.reply {
 			continue
 		}
 		echo, ok := rm.Body.(*icmp.Echo)
 		if !ok || echo.ID != echoID || echo.Seq != seq {
 			continue
 		}
+		obs.RTTsNs = []int64{time.Since(sent).Nanoseconds()}
 		obs.FinishedAt = time.Now().UTC()
 		obs.ElapsedNs = time.Since(startMono).Nanoseconds()
 		obs.OK = 1
-		obs.RTTsNs = []int64{obs.ElapsedNs}
 		obs.Outcome = domain.OutcomeOK
 		return obs, nil
 	}
@@ -180,32 +180,32 @@ func peerIPMatches(peer net.Addr, want net.IP) bool {
 	return got.Equal(want)
 }
 
-func openICMP() (*icmp.PacketConn, string, error) {
-	if c, err := icmp.ListenPacket("udp4", "0.0.0.0"); err == nil {
-		return c, "udp4", nil
+// open returns the unprivileged ping socket, else a raw one.
+func (pn pingNet) open() (c *icmp.PacketConn, unprivileged bool, err error) {
+	if c, err := icmp.ListenPacket(pn.unprivileged, pn.listen); err == nil {
+		return c, true, nil
 	}
-	c, err := icmp.ListenPacket("ip4:icmp", "0.0.0.0")
-	if err != nil {
-		return nil, "", err
-	}
-	return c, "ip4:icmp", nil
+	c, err = icmp.ListenPacket(pn.raw, pn.listen)
+	return c, false, err
 }
 
-func resolveIP(ctx context.Context, host string, fam domain.IPFamily) (net.IP, error) {
-	if ip := net.ParseIP(host); ip != nil {
-		return ip, nil
+// resolveIP returns the address of host. A literal address stays as it is, with
+// the zone of a link-local one, such as fe80::1%eth0.
+func resolveIP(ctx context.Context, host string, fam domain.IPFamily) (*net.IPAddr, error) {
+	if a, err := netip.ParseAddr(host); err == nil {
+		return &net.IPAddr{IP: a.AsSlice(), Zone: a.Zone()}, nil
 	}
 	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil {
 		return nil, err
 	}
-	var v4, v6 net.IP
+	var v4, v6 *net.IPAddr
 	for _, a := range ips {
 		if a.IP.To4() != nil && v4 == nil {
-			v4 = a.IP
+			v4 = &a
 		}
 		if a.IP.To4() == nil && a.IP.To16() != nil && v6 == nil {
-			v6 = a.IP
+			v6 = &a
 		}
 	}
 	switch fam {
