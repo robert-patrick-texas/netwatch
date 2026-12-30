@@ -63,7 +63,7 @@ upgrade:       ## take the newest release of every module, in its major version
 	go get -u ./... && go mod tidy
 
 # The builder is the one of vakr (github.com/robert-patrick-texas/vakr, tools/md2html), where its
-# tests are. This copy names no package versions, and it also copies and checks HTML images.
+# tests are. This copy differs in one thing: it names no package versions.
 docs:          ## the website, in _site/: a page for each Markdown file; stops at a broken link or picture (needs uv)
 	uv run tools/md2html/md2html.py . _site --title netwatch --release "$$(cat VERSION)" --check \
 		--repo-url https://github.com/robert-patrick-texas/netwatch --exclude CLAUDE.md
