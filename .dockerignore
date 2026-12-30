@@ -3,6 +3,7 @@
 .claude
 bin
 dist
+_site
 data
 tmp
 *.db

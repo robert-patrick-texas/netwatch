@@ -1,5 +1,7 @@
 /bin/
 /dist/
+/_site/
+__pycache__/
 /data/
 *.db
 *.db-journal

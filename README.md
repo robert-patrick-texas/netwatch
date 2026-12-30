@@ -113,6 +113,8 @@ and `q` quits. The command line does the rest: `./bin/netwatch help` lists the c
 
 ## Docs
 
+The same pages are [a website](https://robert-patrick-texas.github.io/netwatch/).
+
 | Read | For |
 |---|---|
 | [INSTALL](docs/INSTALL.md) | The package, the container, the service, the first token |

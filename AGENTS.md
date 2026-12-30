@@ -26,6 +26,7 @@ command line and the terminal UI. It is a project of its own (`docs/DECISIONS.md
 | `deploy/` | The systemd unit, the nfpm config, the package scripts, the Dockerfile, Compose |
 | `scripts/` | The smoke test, the browser test, the pictures, the benchmark, the package and release builds |
 | `docs/images/` | The pictures in the README |
+| `tools/md2html/` | The website builder, shared with other projects; `.github/workflows/pages.yml` publishes with it |
 | `examples/` | Import files: one with example names, one with well-known public services |
 
 ## Commands
@@ -39,6 +40,7 @@ command line and the terminal UI. It is a project of its own (`docs/DECISIONS.md
 | The pictures in `docs/images/`, from a running netwatch that holds `examples/public-services.yaml` (Docker) | `make screenshots` |
 | The .deb and the install tarball in `dist/` (nfpm, or its container image with no network) | `make deb` |
 | Every release file in `dist/` with `SHA256SUMS`, from a clean tree | `make dist` |
+| The [website](https://robert-patrick-texas.github.io/netwatch/) in `_site/`, a page for each Markdown file; it stops at a broken link or picture (uv) | `make docs` |
 | Modules with a newer release; take them | `make outdated`; `make upgrade` |
 | List the targets | `make help` |
 

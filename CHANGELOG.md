@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **The documentation is a website:** <https://robert-patrick-texas.github.io/netwatch/>. `make docs`
+  builds it, and each push to `main` publishes it.
+
 ## 0.2.0 - 2026-12-29
 
 Edit and delete, a new web UI, and results that survive a database outage in full. An upgrade
