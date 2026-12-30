@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 - 2026-12-29
+
+SNMP checks, ping over IPv6, and a website for the documentation. An upgrade from 0.2.0 keeps all
+data.
 
 ### Added
 
@@ -10,6 +13,8 @@
   `docs/MEASUREMENT.md` has the parameters.
 - **Ping over IPv6.** Before, an IPv6 target was an error. A name with both kinds of address still
   uses IPv4, unless its IP version is IPv6.
+- **The licenses** of the Go modules inside the executable: `netwatch licenses` prints them, and the
+  packages have them in `/usr/share/doc/netwatch/copyright`. The files of 0.1.0 and 0.2.0 lack them.
 - **The documentation is a website:** <https://robert-patrick-texas.github.io/netwatch/>. `make docs`
   builds it, and each push to `main` publishes it.
 
@@ -17,6 +22,7 @@
 
 - **The latency of a ping** is that of the echo alone. Before, it held the DNS lookup of a target with
   a name, so such a monitor can show a lower latency from now on.
+- **Dependencies:** the newest release of every module, and a new one, `github.com/gosnmp/gosnmp`.
 
 ## 0.2.0 - 2026-12-29
 

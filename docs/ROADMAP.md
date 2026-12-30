@@ -4,7 +4,7 @@ What is next, what is not done yet, and what is done.
 
 ## Next
 
-- [ ] Publish 0.3.0, with SNMP checks and ping over IPv6.
+Nothing is decided. The candidates are below.
 
 ## Not done yet
 
@@ -102,7 +102,6 @@ What is next, what is not done yet, and what is done.
 - [ ] `update --apply` refuses a release without `SHA256SUMS`.
 - [ ] Version compare that knows pre-release suffixes.
 - [ ] Signed releases, published from CI.
-- [ ] The licenses of the Go modules inside the executable are not in the release files.
 - [ ] ACME tested against a public name on port 443.
 
 ## Done
@@ -125,4 +124,4 @@ What is next, what is not done yet, and what is done.
   an outage that count, fair turns for the checks, JSON errors, and one SQL layer for SQLite and
   PostgreSQL. The list is in `CHANGELOG.md`.
 - [x] **0.2.0 published** (2026-12-29).
-- [x] **SNMP checks and ping over IPv6** (2026-12-29).
+- [x] **0.3.0 published** (2026-12-29): SNMP checks, and ping over IPv6.
