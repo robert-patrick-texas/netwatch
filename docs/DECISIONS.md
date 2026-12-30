@@ -73,3 +73,11 @@
 - The target is Ubuntu 26.04 LTS. The container image builds on `golang:1.27-trixie` and runs
   on `distroless/static-debian13`.
 - This replaces D6, D7 and the Go version in D3.
+
+## D11: A new OID keeps the sign-in of an SNMP monitor (2026-12-29)
+
+- An edit of the `oid` does not ask for the community or the passwords again. A new target does.
+- **Rationale:** to enter them at each change of the OID is a nuisance, and an operator is trusted to
+  choose what a monitor reads.
+- **What follows:** an operator can read all that the sign-in may read, and everyone with a token sees
+  the value. So give netwatch a sign-in that may read only what you monitor (`docs/PARITY.md`, "Secrets").
